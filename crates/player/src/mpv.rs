@@ -12,6 +12,23 @@ const FORMAT_INT64: c_int = 4;
 const FORMAT_DOUBLE: c_int = 5;
 const FORMAT_NODE_MAP: c_int = 8;
 
+/// What mpv answers when it has no option of that name.
+const OPTION_NOT_FOUND: c_int = -5;
+
+/// The scripts inside mpv, which "load-scripts" doesn't cover. The player needs
+/// none of them, and they must stay off: LuaJIT runs code that it generates,
+/// and macOS kills a program with the hardened runtime for that.
+const BUILTIN_SCRIPTS: &[&str] = &[
+    "osc",
+    "load-stats-overlay",
+    "load-console",
+    "load-auto-profiles",
+    "load-select",
+    "load-positioning",
+    "load-commands",
+    "load-context-menu",
+];
+
 type Handle = *mut c_void;
 
 #[repr(C)]
@@ -193,6 +210,15 @@ impl Mpv {
             }
             Mpv { handle, f, _library: library }
         };
+        for name in BUILTIN_SCRIPTS {
+            let n = c(name)?;
+            // SAFETY: a live handle and terminated strings.
+            let code = unsafe { (mpv.f.set_option_string)(mpv.handle, n.as_ptr(), c"no".as_ptr()) };
+            // Which of them there are depends on the version of mpv.
+            if code != OPTION_NOT_FOUND {
+                mpv.check(code, name)?;
+            }
+        }
         for (name, value) in options {
             let (n, v) = (c(name)?, c(value)?);
             // SAFETY: a live handle and terminated strings, here and below.

@@ -2,6 +2,9 @@
 #
 # Copy MyTunes out of the disk image in "installer", start it with its own data
 # folder, and check that it stays open and uses the libmpv inside it. For CI.
+#
+# A released MyTunes has the hardened runtime, under which macOS kills a program
+# that runs generated code. The image made in CI doesn't, so the copy gets it.
 
 set -eo pipefail
 cd "$(dirname "$0")/../.."
@@ -16,7 +19,23 @@ app="$temp/MyTunes.app"
 codesign --verify --deep --strict --verbose=2 "$app"
 ls "$app/Contents/Resources/licenses"
 
-# dyld names every library it loads. That works because the app isn't hardened.
+# Without a signing identity, the hardened runtime needs an exception to load the
+# libraries, and one for DYLD_PRINT_LIBRARIES. Neither allows generated code.
+cat >"$temp/entitlements.plist" <<'END'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+  <true/>
+</dict>
+</plist>
+END
+codesign --force --sign - --options runtime --entitlements "$temp/entitlements.plist" "$app"
+
+# dyld names every library it loads.
 DYLD_PRINT_LIBRARIES=1 MYTUNES_DATA_DIR="$temp/data" MYTUNES_AUDIO_OUTPUT=null \
     "$app/Contents/MacOS/mytunes" >"$temp/log" 2>&1 &
 pid=$!
