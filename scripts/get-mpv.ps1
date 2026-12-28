@@ -13,7 +13,7 @@ try {
     Invoke-WebRequest "https://github.com/zhongfly/mpv-winbuild/releases/download/$tag/$name" -OutFile $file
     if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $sha256) { throw 'The download does not match its checksum.' }
     & "$env:SystemRoot\System32\tar.exe" -xf $file -C $temp libmpv-2.dll
-    if ($LASTEXITCODE) { throw 'Cannot unpack the download.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot unpack the download.' }
     Move-Item -Force (Join-Path $temp 'libmpv-2.dll') $target
     Write-Output "libmpv is in $((Resolve-Path $target).Path)"
 } finally {

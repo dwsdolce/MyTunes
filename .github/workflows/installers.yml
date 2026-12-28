@@ -1,0 +1,56 @@
+name: Installers
+
+# Makes both installers, then installs and starts what they contain. Run it by
+# hand before a release, or when something about the packaging changes.
+# The Mac image isn't signed here: the signing identity stays on the owner's Mac.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, plat: win }
+          - { os: macos-latest, plat: mac }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # All commits: the version contains their number.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Inno Setup
+        if: matrix.plat == 'win'
+        run: choco install innosetup --no-progress -y
+      - name: Setup
+        run: packaging/setup
+      - name: Build the installer
+        run: packaging/build_${{ matrix.plat }}
+
+      # The installed copy must start, and find its own libmpv.
+      - name: Install and start (Windows)
+        if: matrix.plat == 'win'
+        shell: pwsh
+        run: .github/scripts/check_installed.ps1
+      - name: Install and start (macOS)
+        if: matrix.plat == 'mac'
+        run: .github/scripts/check_installed_mac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mytunes-${{ matrix.plat }}
+          path: installer/*
+          if-no-files-found: error

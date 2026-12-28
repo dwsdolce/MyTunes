@@ -1,0 +1,35 @@
+#!/bin/bash
+#
+# Copy MyTunes out of the disk image in "installer", start it with its own data
+# folder, and check that it stays open and uses the libmpv inside it. For CI.
+
+set -eo pipefail
+cd "$(dirname "$0")/../.."
+
+temp=$(mktemp -d)
+mkdir "$temp/image"
+hdiutil attach -nobrowse -readonly -mountpoint "$temp/image" installer/MyTunes_V*.dmg
+cp -R "$temp/image/MyTunes.app" "$temp/"
+hdiutil detach "$temp/image"
+
+app="$temp/MyTunes.app"
+codesign --verify --deep --strict --verbose=2 "$app"
+ls "$app/Contents/Resources/licenses"
+
+# dyld names every library it loads. That works because the app isn't hardened.
+DYLD_PRINT_LIBRARIES=1 MYTUNES_DATA_DIR="$temp/data" MYTUNES_AUDIO_OUTPUT=null \
+    "$app/Contents/MacOS/mytunes" >"$temp/log" 2>&1 &
+pid=$!
+sleep 15
+if ! kill "$pid"; then
+    echo "MyTunes stopped by itself:"
+    grep -v '^dyld' "$temp/log" | tail -30
+    exit 1
+fi
+if ! grep 'MyTunes.app/Contents/.*Frameworks/libmpv.2.dylib' "$temp/log"; then
+    echo "MyTunes did not load its own libmpv:"
+    grep -v '^dyld' "$temp/log" | tail -30
+    grep 'mpv' "$temp/log"
+    exit 1
+fi
+echo "Installed and started."

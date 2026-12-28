@@ -1,0 +1,143 @@
+#!/bin/bash
+#
+# Set MyTunes up so the other scripts here run with no further configuration.
+#
+#   packaging/setup            # check, and install what it can
+#   packaging/setup --check    # report only, change nothing
+#
+# Prerequisites (a Rust toolchain, a compiler, Inno Setup) are checked and
+# explained but never installed. Dependencies (libmpv, the crates, and on a Mac
+# the Tauri CLI) are installed.
+
+cd "$(dirname "$0")/.." || exit 1
+
+CHECK_ONLY=0
+if [ "$1" = "--check" ]; then
+    CHECK_ONLY=1
+elif [ -n "$1" ]; then
+    echo "usage: setup [--check]"
+    exit 1
+fi
+
+case "$(uname -s)" in
+    Darwin) plat=mac ;;
+    MINGW*|MSYS*|CYGWIN*) plat=win ;;
+    *)
+        echo "There are scripts for Windows and macOS only, so far."
+        exit 1
+        ;;
+esac
+
+missing=0
+advice=""
+ok()    { printf '  %-8s %s\n' "ok" "$1"; }
+bad()   { printf '  %-8s %s\n' "MISSING" "$1"; missing=$((missing + 1)); }
+note()  { printf '  %-8s %s\n' "--" "$1"; }
+howto() { advice="$advice
+  $1"; }
+
+echo
+echo "MyTunes - build environment"
+echo
+echo "Prerequisites (install these yourself)"
+
+# rustup changes PATH only for new terminals, so look where it installs too.
+off_path=0
+if ! command -v cargo >/dev/null 2>&1 && [ -x "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" ]; then
+    PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+    export PATH
+    off_path=1
+fi
+if command -v cargo >/dev/null 2>&1; then
+    version=$(cargo --version | awk '{print $2}')
+    if [ "$(echo "$version" | cut -d. -f1)" -gt 1 ] || [ "$(echo "$version" | cut -d. -f2)" -ge 92 ]; then
+        ok "cargo $version"
+        [ "$off_path" -eq 0 ] || echo "           not on this terminal's PATH yet - open a new terminal before going on"
+    else
+        bad "cargo $version is too old"
+        howto "rust       rustup update   (1.92 or later is needed)"
+    fi
+else
+    bad "Rust toolchain"
+    howto "rust       https://rustup.rs"
+fi
+
+if [ "$plat" = mac ]; then
+    if xcode-select -p >/dev/null 2>&1; then
+        ok "Xcode command line tools"
+    else
+        bad "Xcode command line tools"
+        howto "xcode      xcode-select --install"
+    fi
+else
+    C=$(cygpath -u 'C:/')
+    if [ -d "${C}Program Files (x86)/Microsoft/EdgeWebView/Application" ] || \
+       [ -d "${C}Program Files/Microsoft/EdgeWebView/Application" ]; then
+        ok "WebView2 runtime"
+    else
+        note "WebView2 runtime not found - needed by run_win; the installer fetches it"
+    fi
+    echo
+    echo "Packaging (only needed for build_win)"
+    if [ -f "${C}Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then
+        ok "Inno Setup 6"
+    else
+        note "Inno Setup 6 - needed for the installer:  https://jrsoftware.org/isdl.php"
+    fi
+fi
+
+echo
+echo "Dependencies (this script installs these)"
+
+if [ "$plat" = mac ]; then lib=vendor/mpv/libmpv.2.dylib; else lib=vendor/mpv/libmpv-2.dll; fi
+if [ -f "$lib" ]; then
+    ok "libmpv"
+elif [ "$CHECK_ONLY" -eq 1 ]; then
+    bad "libmpv - re-run without --check to download it"
+else
+    echo "  ....     downloading libmpv ..."
+    if [ "$plat" = mac ]; then
+        scripts/get-mpv-mac
+    else
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/get-mpv.ps1
+    fi
+    if [ -f "$lib" ]; then ok "libmpv"; else bad "libmpv - the download failed"; fi
+fi
+
+# Only the Mac bundle is made by the Tauri CLI; Windows uses Inno Setup.
+if [ "$plat" = mac ]; then
+    if cargo tauri --version >/dev/null 2>&1; then
+        ok "tauri-cli $(cargo tauri --version | awk '{print $2}')"
+    elif [ "$CHECK_ONLY" -eq 1 ]; then
+        bad "tauri-cli - re-run without --check to install it"
+    elif ! command -v cargo >/dev/null 2>&1; then
+        bad "tauri-cli - needs a Rust toolchain first"
+    else
+        echo "  ....     installing tauri-cli (a few minutes, it builds from source) ..."
+        if cargo install tauri-cli --version "^2.0" --locked --quiet; then
+            ok "tauri-cli $(cargo tauri --version | awk '{print $2}')"
+        else
+            bad "tauri-cli - the install failed"
+        fi
+    fi
+fi
+
+if [ "$CHECK_ONLY" -eq 0 ] && command -v cargo >/dev/null 2>&1; then
+    if cargo fetch --locked --quiet; then
+        ok "crates"
+    else
+        bad "crates - cargo fetch failed"
+    fi
+fi
+
+echo
+if [ "$missing" -gt 0 ]; then
+    echo "$missing thing(s) still needed.$advice"
+    echo
+    echo "Then run this script again."
+    exit 1
+fi
+echo "Ready."
+echo "    packaging/run_$plat      run it from the source"
+echo "    packaging/test_$plat     run the tests"
+echo "    packaging/build_$plat    make the installer"

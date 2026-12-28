@@ -1,0 +1,58 @@
+#!/bin/bash
+#
+# Put libmpv and the libraries it needs in vendor/mpv, for macOS.
+#
+# They are the ones inside IINA (https://github.com/iina/iina): built for Apple
+# silicon and Intel, for macOS 11 and later, and needing nothing else that macOS
+# doesn't have. Homebrew's work only on the macOS version they were built for
+# and refer to dozens of files under /opt/homebrew. These, unlike the Windows
+# build, are under the GPL; see NOTICES.md.
+
+set -eo pipefail
+cd "$(dirname "$0")/.."
+
+version=1.5.2
+sha256=59f72c0ce3d70f929ced4e4343124705db55fb2aa1acf46d7c8dd1e5b7134b17
+
+temp=$(mktemp -d)
+cleanup() {
+    hdiutil detach -quiet "$temp/image" 2>/dev/null || true
+    rm -f "${temp:?}/IINA.dmg" "${temp:?}/libs"/*.dylib
+    rmdir "$temp/image" "$temp/libs" "$temp" 2>/dev/null || true
+}
+trap cleanup EXIT
+mkdir "$temp/image" "$temp/libs"
+
+curl -fsSL --retry 3 -o "$temp/IINA.dmg" \
+    "https://github.com/iina/iina/releases/download/v$version/IINA.v$version.dmg"
+if [ "$(shasum -a 256 "$temp/IINA.dmg" | cut -d' ' -f1)" != "$sha256" ]; then
+    echo "The download does not match its checksum." >&2
+    exit 1
+fi
+hdiutil attach -quiet -nobrowse -readonly -mountpoint "$temp/image" "$temp/IINA.dmg"
+from="$temp/image/IINA.app/Contents/Frameworks"
+
+# Copy libmpv and, starting from it, every library that is needed.
+wanted=(libmpv.2.dylib)
+while [ "${#wanted[@]}" -gt 0 ]; do
+    name="${wanted[0]}"
+    wanted=("${wanted[@]:1}")
+    [ ! -e "$temp/libs/$name" ] || continue
+    cp "$from/$name" "$temp/libs/$name"
+    chmod u+w "$temp/libs/$name"
+    while read -r other; do
+        wanted+=("$other")
+    done < <(otool -L "$from/$name" | sed -n 's|^[[:space:]]*@rpath/\([^ ]*\) .*|\1|p' | sort -u)
+done
+
+# Let each one find the others beside it, wherever they are. That breaks the
+# signature, so sign again (build_mac replaces it with yours, if you have one).
+for lib in "$temp"/libs/*.dylib; do
+    install_name_tool -add_rpath @loader_path "$lib" 2>/dev/null
+    codesign --force --sign - "$lib" 2>/dev/null
+done
+
+mkdir -p vendor/mpv
+rm -f vendor/mpv/*.dylib
+mv "$temp"/libs/*.dylib vendor/mpv/
+echo "libmpv is in vendor/mpv ($(ls vendor/mpv/*.dylib | wc -l | tr -d ' ') libraries)"

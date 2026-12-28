@@ -8,5 +8,22 @@
     "windows": [{ "title": "MyTunes", "width": 1280, "height": 820, "minWidth": 720, "minHeight": 480 }],
     "security": { "csp": "default-src 'self'; img-src 'self' art: http://art.localhost; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'" }
   },
-  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.png", "icons/icon.ico"] }
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "publisher": "Dolce Sfogato",
+    "license": "GPL-3.0-or-later",
+    "copyright": "Copyright © 2026 David Smith",
+    "category": "Music",
+    "shortDescription": "A music player for your own Jellyfin server",
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "files": {
+        "Resources/licenses/NOTICES.md": "../../NOTICES.md",
+        "Resources/licenses/LICENSE.txt": "../../LICENSE",
+        "Resources/licenses/LGPL-3.0.txt": "../../packaging/licenses/LGPL-3.0.txt"
+      }
+    }
+  }
 }

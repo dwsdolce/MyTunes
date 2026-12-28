@@ -1,2 +1,11 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Shell scripts need Unix line endings even on Windows, batch files Windows ones
+/packaging/* text eol=lf
+/scripts/get-mpv-mac text eol=lf
+/.github/scripts/check_installed_mac text eol=lf
+*.bat text eol=crlf
+*.icns binary
+*.ico binary
+*.png binary

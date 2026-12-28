@@ -1,0 +1,15 @@
+#!/bin/bash
+#
+# Run all the tests against the current source.
+#
+#   packaging/test_mac [cargo test args...]
+#
+# Anything you pass is handed to cargo: "packaging/test_mac composer" runs only
+# the tests with "composer" in their name.
+
+cd "$(dirname "$0")/.." || exit 1
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "cargo is not on PATH. Run packaging/setup first."
+    exit 1
+fi
+exec cargo test --workspace "$@"

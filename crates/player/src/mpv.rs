@@ -109,13 +109,16 @@ const NAMES: &[&str] = &["libmpv.2.dylib", "/opt/homebrew/lib/libmpv.2.dylib", "
 #[cfg(all(unix, not(target_os = "macos")))]
 const NAMES: &[&str] = &["libmpv.so.2"];
 
-/// Beside the program, in the source tree's vendor folder, or (except on
-/// Windows) wherever the system finds libraries.
+/// Beside the program, in the Mac app's Frameworks folder, in the source tree's
+/// vendor folder, or (except on Windows) wherever the system finds libraries.
 fn candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(|e| e.parent()) {
         for name in NAMES {
             out.push(dir.join(name));
+            if cfg!(target_os = "macos") {
+                out.push(dir.join("../Frameworks").join(name));
+            }
             out.extend(dir.ancestors().skip(1).take(3).map(|d| d.join("vendor/mpv").join(name)));
         }
     }

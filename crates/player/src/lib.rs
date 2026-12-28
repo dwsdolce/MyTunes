@@ -277,7 +277,7 @@ mod tests {
         let (tx, rx) = channel();
         let resolve = Box::new(move |t: &str| Ok(Source { url: t.into(), header: None, gain_db: gain }));
         let p = Player::new(resolve, Box::new(move |s| drop(tx.send(s.clone()))), extra)
-            .expect("libmpv is needed for this test; see scripts/get-mpv.ps1");
+            .expect("libmpv is needed for this test; run packaging/setup");
         (p, rx)
     }
 

@@ -1,0 +1,58 @@
+#!/bin/bash
+#
+# Build the Windows installer.
+#
+#   packaging/build_win              # build and package
+#   packaging/build_win app          # build only, no installer
+#   packaging/build_win help
+#
+# Produces:
+#   installer/MyTunes_V<version>.exe
+#
+# Runs under Git Bash or Cygwin; build_win.bat does the same from cmd. Run
+# packaging/setup once first.
+
+cd "$(dirname "$0")/.." || exit 1
+
+mode="${1:-installer}"
+case "$mode" in
+    app|installer) ;;
+    *)
+        echo "build_win [app|installer]"
+        echo "  app        build the program only: target/release/mytunes.exe"
+        echo "  installer  the above, and the installer (default)"
+        [ "$mode" = help ]
+        exit
+        ;;
+esac
+
+if ! command -v cargo >/dev/null 2>&1 || [ ! -f vendor/mpv/libmpv-2.dll ]; then
+    echo "Something is missing. Run packaging/setup first."
+    exit 1
+fi
+ISCC="$(cygpath -u 'C:/')Program Files (x86)/Inno Setup 6/ISCC.exe"
+if [ "$mode" = installer ] && [ ! -f "$ISCC" ]; then
+    echo "Inno Setup 6 is missing. Install it from https://jrsoftware.org/isdl.php"
+    exit 1
+fi
+
+version=$(packaging/version) || exit 1
+echo "Building MyTunes $version"
+if ! cargo build --release --locked -p mytunes; then
+    echo "The build failed. If it could not write mytunes.exe, close MyTunes first."
+    exit 1
+fi
+if [ "$mode" = app ]; then
+    echo "Built target/release/mytunes.exe"
+    exit 0
+fi
+
+mkdir -p installer
+rm -f installer/MyTunes_V*.exe
+echo "Compressing (about a minute)"
+if ! "$ISCC" "$(cygpath -w "$PWD/packaging/mytunes.iss")" >build/inno.log; then
+    tail -20 build/inno.log
+    echo "Creating the installer failed"
+    exit 1
+fi
+echo "Created installer/MyTunes_V${version}.exe"

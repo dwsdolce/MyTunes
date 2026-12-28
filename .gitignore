@@ -20,6 +20,7 @@ target/
 /build/
 /installer/
 /library-cache/
+/crates/app/gen/
 
 # Private: server address and paths, and details of the music library
 /HANDOFF.md

@@ -1,0 +1,112 @@
+#!/bin/bash
+#
+# Build the macOS application and a disk image.
+#
+#   packaging/build_mac            # defaults to dmg
+#   packaging/build_mac dmg|app
+#   packaging/build_mac help
+#
+# Produces:
+#   target/release/bundle/macos/MyTunes.app            (app)
+#   installer/MyTunes_V<version>_<arm64|x86_64>.dmg    (dmg)
+#
+# It is for the kind of Mac it is built on. Run packaging/setup once first.
+#
+# Signing and notarising are optional. The names come from the same file as for
+# marklens, ~/.config/macsign.env, or the environment:
+#
+#   export CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+#   export NOTARY_PROFILE="notarytool-profile"
+
+set -o pipefail
+cd "$(dirname "$0")/.." || exit 1
+
+format="${1:-dmg}"
+case "$format" in
+    dmg|app) ;;
+    *)
+        echo "build_mac [dmg|app]"
+        [ "$format" = help ]
+        exit
+        ;;
+esac
+
+MACSIGN_ENV="${MACSIGN_ENV:-$HOME/.config/macsign.env}"
+# shellcheck disable=SC1090
+[ -f "$MACSIGN_ENV" ] && . "$MACSIGN_ENV"
+
+if ! cargo tauri --version >/dev/null 2>&1 || [ ! -f vendor/mpv/libmpv.2.dylib ]; then
+    echo "Something is missing. Run packaging/setup first."
+    exit 1
+fi
+
+version=$(packaging/version) || exit 1
+echo "Building MyTunes $version for $(uname -m)"
+
+# The libraries go in Contents/Frameworks, and Tauri signs them before the app.
+# Without an identity, sign for local use: Apple silicon runs nothing unsigned.
+# The hardened runtime would then refuse the libraries, so it is off.
+frameworks=""
+for lib in vendor/mpv/*.dylib; do
+    frameworks="$frameworks${frameworks:+,}\"../../$lib\""
+done
+identity="${APPLE_SIGNING_IDENTITY:-$CODESIGN_IDENTITY}"
+unset APPLE_SIGNING_IDENTITY
+if [ -n "$identity" ]; then hardened=true; else identity="-"; hardened=false; fi
+config="{\"bundle\":{\"macOS\":{\"frameworks\":[$frameworks],\"bundleVersion\":\"$version\",\"signingIdentity\":\"$identity\",\"hardenedRuntime\":$hardened}}}"
+
+rm -rf target/release/bundle
+if ! (cd crates/app && cargo tauri build --bundles "$format" --config "$config" -- --locked); then
+    echo "The build failed"
+    exit 1
+fi
+if [ "$format" = app ]; then
+    echo "Built target/release/bundle/macos/MyTunes.app"
+    exit 0
+fi
+
+built=$(ls target/release/bundle/dmg/*.dmg 2>/dev/null | head -1)
+if [ -z "$built" ]; then
+    echo "No disk image was produced"
+    exit 1
+fi
+mkdir -p installer
+rm -f installer/MyTunes_V*.dmg
+image="installer/MyTunes_V${version}_$(uname -m).dmg"
+cp "$built" "$image" || exit 1
+
+if [ "$identity" = "-" ]; then
+    echo "CODESIGN_IDENTITY is not set, so the image isn't signed. On another Mac, the"
+    echo "first start needs System Settings > Privacy & Security > Open Anyway."
+    echo "Created $image"
+    exit 0
+fi
+
+echo "Signing the image"
+codesign --force -s "$identity" "$image" || exit 1
+if [ -z "$NOTARY_PROFILE" ]; then
+    echo "NOTARY_PROFILE is not set, so the image isn't notarised."
+    echo "Created $image"
+    exit 0
+fi
+
+# notarytool succeeds when Apple answers, not when Apple approves, so look for
+# the verdict. If the connection drops while waiting, wait again: the upload is
+# done and Apple carries on.
+echo "Notarising the image"
+output=$(xcrun notarytool submit "$image" --wait --keychain-profile "$NOTARY_PROFILE" 2>&1)
+result=$?
+echo "$output"
+id=$(echo "$output" | awk '/id: /{print $2; exit}')
+if [ $result -ne 0 ] && [ -n "$id" ]; then
+    echo "Lost contact while waiting - waiting again for $id"
+    output=$(xcrun notarytool wait "$id" --keychain-profile "$NOTARY_PROFILE" 2>&1)
+    echo "$output"
+fi
+if ! echo "$output" | grep -q "status: Accepted"; then
+    echo "Notarising failed"
+    [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE"
+    exit 1
+fi
+xcrun stapler staple "$image" || exit 1
+echo "Created $image"
