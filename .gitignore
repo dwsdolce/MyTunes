@@ -15,3 +15,12 @@ target/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
+# Downloaded libraries, and what the scripts produce
+/vendor/
+/build/
+/installer/
+/library-cache/
+
+# Private: server address and paths, and details of the music library
+/HANDOFF.md
+/probe-output/
