@@ -122,6 +122,9 @@ fn candidates() -> Vec<PathBuf> {
             out.extend(dir.ancestors().skip(1).take(3).map(|d| d.join("vendor/mpv").join(name)));
         }
     }
+    // Cargo puts test programs too deep in "target" for the search above.
+    #[cfg(debug_assertions)]
+    out.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../vendor/mpv")).join(NAMES[0]));
     out.retain(|p| p.exists());
     if cfg!(not(windows)) {
         out.extend(NAMES.iter().map(PathBuf::from));
@@ -149,9 +152,13 @@ impl Mpv {
         #[cfg(unix)]
         use_c_numbers();
         let mut library = Err(anyhow::anyhow!("libmpv was not found"));
-        for path in candidates() {
+        for (i, path) in candidates().iter().enumerate() {
             // SAFETY: loading libmpv has no preconditions.
-            library = unsafe { Library::new(&path) }.with_context(|| format!("cannot load {}", path.display()));
+            let result = unsafe { Library::new(path) }.with_context(|| format!("cannot load {}", path.display()));
+            // If none loads, the first is the one that should have.
+            if result.is_ok() || i == 0 {
+                library = result;
+            }
             if library.is_ok() {
                 break;
             }

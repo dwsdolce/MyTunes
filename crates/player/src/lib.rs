@@ -314,7 +314,7 @@ mod tests {
         drop(p);
         let bytes = std::fs::read(&out).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        (tone, bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect())
+        (tone, bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect())
     }
 
     fn assert_same(tone: &[i16], out: &[i16], factor: f64) {
