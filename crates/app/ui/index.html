@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyTunes</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<header id="toolbar">
+  <div id="transport">
+    <button id="previous" aria-label="Previous" title="Previous"><svg viewBox="0 0 20 20"><path d="M10 10l8-6v12zM2 10l8-6v12z"/></svg></button>
+    <button id="play" aria-label="Play" title="Play"><svg viewBox="0 0 20 20"><path id="play-icon" d="M4 2l14 8-14 8z"/></svg></button>
+    <button id="next" aria-label="Next" title="Next"><svg viewBox="0 0 20 20"><path d="M10 10L2 4v12zM18 10l-8-6v12z"/></svg></button>
+    <input id="volume" type="range" min="0" max="100" aria-label="Volume" title="Volume">
+  </div>
+  <section id="now" aria-label="Now playing">
+    <button id="cover" title="Show the cover larger" hidden><img alt="" draggable="false"></button>
+    <div id="title"></div>
+    <div id="artist"></div>
+    <div id="progress"><span id="elapsed"></span><input id="seek" type="range" min="0" step="0.1" value="0" aria-label="Position" disabled><span id="remaining"></span></div>
+  </section>
+  <input id="search" type="search" placeholder="Search" aria-label="Search title, artist, composer and album" spellcheck="false">
+  <button id="view-button" aria-haspopup="menu">View</button>
+</header>
+<main id="library">
+  <section id="browser" aria-label="Column browser"></section>
+  <div id="splitter" role="separator" aria-orientation="horizontal" aria-label="Browser height" tabindex="0"></div>
+  <section id="tracks" aria-label="Tracks">
+    <div id="columns"></div>
+    <div id="track-list" class="list" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Tracks"></div>
+    <div id="empty" hidden>
+      <p id="empty-text"></p>
+      <progress id="loading" aria-labelledby="empty-text" hidden></progress>
+      <p id="loading-count"></p>
+    </div>
+  </section>
+</main>
+<footer id="statusbar"><span id="summary" role="status"></span><progress id="sync-progress" aria-labelledby="sync" hidden></progress><span id="sync" role="status"></span><button id="sign-in-again" hidden>Sign in…</button></footer>
+<div id="menu" role="menu" hidden></div>
+<dialog id="artwork" aria-label="Cover"><button aria-label="Close"><img alt="" draggable="false"></button></dialog>
+<dialog id="sign-in">
+  <form>
+    <h1>Connect to Jellyfin</h1>
+    <label>Server address <input name="server" required placeholder="http://server:8096" spellcheck="false" autocomplete="off"></label>
+    <label>Other address <small>optional, used when the first can’t be reached</small>
+      <input name="alternate" placeholder="http://192.168.1.10:8096" spellcheck="false" autocomplete="off"></label>
+    <label>User name <input name="user" required spellcheck="false" autocomplete="username"></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password"></label>
+    <p id="sign-in-error" role="alert"></p>
+    <div class="buttons"><button type="button" id="sign-in-cancel">Cancel</button><button type="submit" class="primary">Sign in</button></div>
+  </form>
+</dialog>
+</body>
+</html>

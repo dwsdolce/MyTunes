@@ -1,0 +1,25 @@
+[package]
+name = "mytunes"
+description = "Desktop music player for Jellyfin with an iTunes-style column browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Without this, Tauri expects a development server for the UI.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+anyhow.workspace = true
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
+mytunes-jellyfin = { path = "../jellyfin" }
+mytunes-library = { path = "../library" }
+mytunes-player = { path = "../player" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = "2"
+uuid = { version = "1", features = ["v4"] }

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MyTunes",
+  "identifier": "app.mytunes.player",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "MyTunes", "width": 1280, "height": 820, "minWidth": 720, "minHeight": 480 }],
+    "security": { "csp": "default-src 'self'; img-src 'self' art: http://art.localhost; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'" }
+  },
+  "bundle": { "active": true, "targets": "all", "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "mytunes-probe"
+description = "Compares a Jellyfin music library with an iTunes XML export, read-only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+mytunes-jellyfin = { path = "../jellyfin" }
+percent-encoding = "2"
+plist = "1"
+rpassword = "7"
+serde_json.workspace = true
+unicode-normalization = "0.1"

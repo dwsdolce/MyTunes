@@ -1,0 +1,16 @@
+[package]
+name = "mytunes-sync"
+description = "Command-line test tool for the live library sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
+mytunes-jellyfin = { path = "../jellyfin" }
+mytunes-library = { path = "../library" }
+rpassword = "7"
+serde.workspace = true
+serde_json.workspace = true

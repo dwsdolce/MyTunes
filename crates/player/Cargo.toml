@@ -1,0 +1,11 @@
+[package]
+name = "mytunes-player"
+description = "Gapless playback of a queue, using libmpv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+libloading = "0.8"
+serde.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "mytunes-library"
+description = "Local SQLite cache of a music library, with column-browser queries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fancy-regex = "0.22"
+mytunes-jellyfin = { path = "../jellyfin" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde.workspace = true
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+serde_json.workspace = true
