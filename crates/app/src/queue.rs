@@ -1,5 +1,5 @@
 //! Up Next and History: what the window can do with them, and the file that
-//! keeps them until the next start.
+//! keeps them until the next start, together with what was playing.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use mytunes_library::{Filter, SortBy, TrackRow};
+use mytunes_player::Saved as Tracks;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -27,9 +28,12 @@ struct Played {
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
-    next: Vec<String>,
-    /// How many of these the user added; the others are the rest of a list.
-    added: usize,
+    /// The track that was playing.
+    current: Option<String>,
+    from_up_next: bool,
+    up_next: Vec<String>,
+    /// What comes after it in the list that was playing.
+    rest: Vec<String>,
     /// The most recent first.
     history: VecDeque<Played>,
 }
@@ -42,17 +46,18 @@ pub struct Store {
 }
 
 impl Store {
-    /// Also returns what was in Up Next, and how much of that was added.
-    pub fn load(file: &Path) -> (Self, Vec<String>, usize) {
+    /// Also returns the tracks to go on with.
+    pub fn load(file: &Path) -> (Self, Tracks) {
         // Not worth an error: without it, both are just empty.
         let saved: Saved = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let store = Self { file: file.into(), history: Mutex::new(saved.history), saving: Default::default() };
-        (store, saved.next, saved.added)
+        (store, Tracks { current: saved.current, from_up_next: saved.from_up_next, up_next: saved.up_next, rest: saved.rest })
     }
 
-    pub fn save(&self, (next, added): (Vec<String>, usize)) -> Result<()> {
+    pub fn save(&self, tracks: Tracks) -> Result<()> {
         let _one = self.saving.lock().unwrap();
-        let saved = Saved { next, added, history: self.history.lock().unwrap().clone() };
+        let Tracks { current, from_up_next, up_next, rest } = tracks;
+        let saved = Saved { current, from_up_next, up_next, rest, history: self.history.lock().unwrap().clone() };
         let new = self.file.with_extension("json.new");
         std::fs::write(&new, serde_json::to_vec(&saved)?)?;
         std::fs::rename(&new, &self.file).with_context(|| format!("cannot write {}", self.file.display()))
@@ -79,16 +84,16 @@ fn change<T>(app: &App, f: impl FnOnce(&Playback) -> Result<T>) -> Reply<T> {
     })
 }
 
-fn add(app: &App, ids: Vec<String>, first: bool) -> Reply<()> {
+fn add(app: &App, ids: Vec<String>) -> Reply<()> {
     change(app, |p| {
-        p.player().add(ids, first);
+        p.player().add(ids);
         Ok(())
     })
 }
 
 /// Adds rows of the track list on screen.
 #[tauri::command(async)]
-pub fn queue_rows(app: State<App>, version: u64, rows: Vec<usize>, first: bool) -> Reply<bool> {
+pub fn queue_rows(app: State<App>, version: u64, rows: Vec<usize>) -> Reply<bool> {
     let rows = {
         let list = app.list.lock().unwrap();
         if list.0 != version {
@@ -97,30 +102,30 @@ pub fn queue_rows(app: State<App>, version: u64, rows: Vec<usize>, first: bool) 
         rows.iter().filter_map(|i| list.1.get(*i).copied()).collect::<Vec<_>>()
     };
     let (ids, _) = app.cache.lock().unwrap().ids(&rows, 0).map_err(text)?;
-    add(&app, ids, first).map(|_| true)
+    add(&app, ids).map(|_| true)
 }
 
 #[tauri::command(async)]
-pub fn queue_playlist(app: State<App>, playlist: String, first: bool) -> Reply<()> {
+pub fn queue_playlist(app: State<App>, playlist: String) -> Reply<()> {
     let ids = {
         let cache = app.cache.lock().unwrap();
         let filter = Filter { playlist: Some(playlist), ..Default::default() };
         let view = cache.view(filter, SortBy::Position, false).map_err(text)?;
         cache.ids(&view.rows, 0).map_err(text)?.0
     };
-    add(&app, ids, first)
+    add(&app, ids)
 }
 
 /// Adds tracks from the history.
 #[tauri::command(async)]
-pub fn queue_tracks(app: State<App>, tracks: Vec<String>, first: bool) -> Reply<()> {
-    add(&app, tracks, first)
+pub fn queue_tracks(app: State<App>, tracks: Vec<String>) -> Reply<()> {
+    add(&app, tracks)
 }
 
 #[derive(Serialize)]
 pub struct UpNext {
     version: u64,
-    /// The number of each place in the queue.
+    /// The number of each place in Up Next.
     numbers: Vec<u64>,
 }
 
@@ -132,7 +137,7 @@ pub fn up_next(app: State<App>) -> Reply<UpNext> {
     })
 }
 
-/// The tracks at these places in the queue, as far as they are still there.
+/// The tracks at these places in Up Next, as far as they are still there.
 #[tauri::command(async)]
 pub fn up_next_rows(app: State<App>, numbers: HashSet<u64>) -> Reply<Vec<(u64, TrackRow)>> {
     let mut items = with_playback(&app, |p| Ok(p.player().up_next().1))?;
@@ -162,11 +167,12 @@ pub enum Edit {
     /// Removes all tracks of the album that this one is on.
     RemoveAlbum(u64),
     Move { numbers: HashSet<u64>, before: Option<u64> },
+    /// Also stops, if Up Next is playing.
     Clear,
-    /// Plays this one, without those before it.
-    Jump(u64),
-    /// Plays a track from the history, and then goes on.
-    PlayNow(String),
+    /// Plays Up Next from here on. Those before it are dropped.
+    Play(u64),
+    /// Plays just this track from the history.
+    PlayOne(String),
     ClearHistory,
 }
 
@@ -184,39 +190,38 @@ pub fn edit_queue(app: State<App>, edit: Edit) -> Reply<()> {
                 }
             }
             Edit::Move { numbers, before } => player.shift(&numbers, before),
-            Edit::Clear => player.clear_next(),
-            Edit::Jump(number) => player.jump(number)?,
-            Edit::PlayNow(id) => player.play_now(id)?,
+            Edit::Clear => player.clear_up_next()?,
+            Edit::Play(number) => player.play_up_next(number)?,
+            Edit::PlayOne(id) => player.play(vec![id], 0)?,
             Edit::ClearHistory => app.store.clear_history(),
         }
         Ok(())
     })
 }
 
-/// Starts Up Next if nothing is playing. Returns whether there was anything.
+/// Goes on with what was playing before the restart. Returns whether there was anything.
 #[tauri::command(async)]
-pub fn play_queue(app: State<App>) -> Reply<bool> {
-    change(&app, |p| p.player().play_queue())
+pub fn go_on(app: State<App>) -> Reply<bool> {
+    change(&app, |p| p.player().go_on())
 }
 
-/// Takes tracks out of Up Next that are no longer in the library.
+/// Drops what would play next but is no longer in the library.
 #[tauri::command(async)]
 pub fn tidy_queue(app: State<App>) -> Reply<()> {
-    let items = with_playback(&app, |p| Ok(p.player().up_next().1))?;
+    let Tracks { current, up_next, rest, .. } = with_playback(&app, |p| Ok(p.player().saved()))?;
     let gone = {
         let cache = app.cache.lock().unwrap();
         // An empty library hasn't been loaded yet.
-        if items.is_empty() || cache.track_count().map_err(text)? == 0 {
+        if cache.track_count().map_err(text)? == 0 {
             return Ok(());
         }
-        let ids = cache.missing(items.iter().map(|i| i.track.as_str())).map_err(text)?;
-        items.iter().filter(|i| ids.contains(&i.track)).map(|i| i.number).collect::<HashSet<_>>()
+        cache.missing(current.iter().chain(&up_next).chain(&rest).map(String::as_str)).map_err(text)?
     };
     if gone.is_empty() {
         return Ok(());
     }
     change(&app, |p| {
-        p.player().remove(&gone);
+        p.player().retain(|id| !gone.contains(id));
         Ok(())
     })
 }
@@ -230,18 +235,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mytunes-queue-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("queue.json");
-        let (store, next, added) = Store::load(&file);
-        assert_eq!((next.len(), added), (0, 0));
+        let (store, tracks) = Store::load(&file);
+        assert_eq!(tracks, Tracks::default());
         for n in 0..HISTORY + 5 {
             store.played(&n.to_string());
         }
-        store.save((vec!["a".into(), "b".into()], 1)).unwrap();
-        let (store, next, added) = Store::load(&file);
-        assert_eq!((next, added), (vec!["a".to_string(), "b".into()], 1));
+        let tracks = Tracks { current: Some("a".into()), from_up_next: true, up_next: vec!["b".into()], rest: vec!["c".into(), "d".into()] };
+        store.save(tracks.clone()).unwrap();
+        let (store, loaded) = Store::load(&file);
+        assert_eq!(loaded, tracks);
         let history = store.history.lock().unwrap();
         assert_eq!((history.len(), history[0].id.as_str()), (HISTORY, "504"));
         std::fs::write(&file, "{damaged").unwrap();
-        assert!(Store::load(&file).1.is_empty());
+        assert_eq!(Store::load(&file).1, Tracks::default());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

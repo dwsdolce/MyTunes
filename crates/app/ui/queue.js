@@ -1,6 +1,6 @@
-// The panel with Up Next and History. The places in Up Next have numbers, which
-// stay the same while the queue moves on. The details of a track are fetched
-// when it comes into view, because the rest of a list can be very long.
+// The panel with Up Next, which has only what the user put there, and History.
+// The places in Up Next have numbers, which stay the same while the queue moves
+// on. The details of a track are fetched when it comes into view.
 
 import { List } from "./list.js";
 
@@ -45,6 +45,7 @@ export class QueuePanel {
       this.show(this.tab === "next" ? "history" : "next");
       $("queue-tabs").querySelector("[aria-selected=true]").focus();
     });
+    $("queue-play").addEventListener("click", () => { if (this.numbers.length) this.#play(0); });
     $("queue-clear").addEventListener("click", () => this.#edit(this.tab === "next" ? "clear" : "clear_history").then(() => $("queue-list").focus()));
     $("queue-list").addEventListener("keydown", (e) => {
       if (this.tab !== "next" || (e.key !== "Delete" && e.key !== "Backspace")) return;
@@ -92,6 +93,7 @@ export class QueuePanel {
       b.ariaSelected = b.dataset.tab === tab;
       b.tabIndex = b.dataset.tab === tab ? 0 : -1;
     }
+    $("queue-play").hidden = tab !== "next";
     $("queue-list").ariaLabel = tab === "next" ? "Up Next" : "History";
     $("queue-list").scrollTop = 0;
     this.list.setCount(0);
@@ -117,9 +119,9 @@ export class QueuePanel {
     } catch (e) { return this.#failed(e); }
     const count = this.#count();
     $("queue-empty").hidden = count > 0;
-    $("queue-empty").textContent = next ? "Nothing is up next. Right-click a track to add it." : "Nothing has been played yet.";
+    $("queue-empty").textContent = next ? "Up Next is empty. Right-click a track to add it." : "Nothing has been played yet.";
     $("queue-count").textContent = count ? `${count.toLocaleString()} ${count === 1 ? "track" : "tracks"}` : "";
-    $("queue-clear").disabled = !count;
+    $("queue-clear").disabled = $("queue-play").disabled = !count;
     this.list.setCount(count);
   }
 
@@ -203,8 +205,8 @@ export class QueuePanel {
   }
 
   #play(i) {
-    if (this.tab === "next") return this.#edit({ jump: this.numbers[i] });
-    return this.#edit({ play_now: this.played[i].track.id });
+    if (this.tab === "next") return this.#edit({ play: this.numbers[i] });
+    return this.#edit({ play_one: this.played[i].track.id });
   }
 
   /** Removes what is selected, and selects what comes after it. */
@@ -219,12 +221,12 @@ export class QueuePanel {
     const i = this.list.cursor;
     if (this.tab === "history") {
       const tracks = [...this.picked].sort((a, b) => a - b).map((n) => this.played[n].track.id);
-      const add = (first) => invoke("queue_tracks", { tracks, first }).then(() => this.added(), (e) => this.#failed(e));
-      return [{ label: "Play", run: () => this.#play(i) }, null, { label: "Play Next", run: () => add(true) }, { label: "Add to Up Next", run: () => add(false) }];
+      const add = () => invoke("queue_tracks", { tracks }).then(() => this.added(), (e) => this.#failed(e));
+      return [{ label: "Play", run: () => this.#play(i) }, { label: "Add to Up Next", run: add }];
     }
     const n = this.numbers[i], album = this.details.get(n)?.album;
     return [
-      { label: "Play from Here", run: () => this.#edit({ jump: n }) },
+      { label: "Play from Here", run: () => this.#play(i) },
       { label: "Move to Top", run: () => this.#move(0) },
       null, { label: "Remove", run: () => this.#remove() },
       ...(album ? [{ label: `Remove Album “${album}”`, run: () => this.#edit({ remove_album: n }) }] : []),

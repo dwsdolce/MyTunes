@@ -245,10 +245,9 @@ $("track-list").addEventListener("scroll", () => ($("columns").scrollLeft = $("t
 
 /** The menu for some rows of the current list. */
 const trackItems = (rows, run) => [
-  { label: "Play", run }, null,
-  { label: "Play Next", run: () => queueRows(rows, true) }, { label: "Add to Up Next", run: () => queueRows(rows, false) },
+  { label: "Play", run }, { label: "Add to Up Next", run: () => queueRows(rows) },
 ];
-const queueRows = (rows, first) => invoke("queue_rows", { version, rows, first }).then((done) => done && queue.added(), fail);
+const queueRows = (rows) => invoke("queue_rows", { version, rows }).then((done) => done && queue.added(), fail);
 
 function drawColumns() {
   const bar = document.createElement("div"), [sort, descending] = sorting();
@@ -750,12 +749,12 @@ function showTimes(position) {
   $("seek").ariaValueText = known ? `${time(position * 1000)} of ${time(playing.duration * 1000)}` : "";
 }
 
-/** Pauses or resumes. If nothing is playing, goes on with Up Next, or else
- *  starts the selected track. */
+/** Pauses or resumes. If nothing is playing, goes on with what was playing when
+ *  the program was closed, or else starts the selected track. */
 async function playPause() {
   if (playing.track) return control(playing.paused ? "resume" : "pause");
   try {
-    if (await invoke("play_queue")) return;
+    if (await invoke("go_on")) return;
   } catch (e) { return playFailed(e); }
   if (!songs()) albumList.playSelected();
   else if (total) tracks.open(picked.size ? Math.min(...picked) : 0);
@@ -898,8 +897,8 @@ $("sidebar").addEventListener("click", (e) => { const b = e.target.closest("butt
 $("playlists").addEventListener("contextmenu", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
-  const add = (first) => invoke("queue_playlist", { playlist: b.dataset.view.slice(LIST.length), first }).then(() => queue.added(), fail);
-  openMenu([{ label: "Play Next", run: () => add(true) }, { label: "Add to Up Next", run: () => add(false) }], e.clientX, e.clientY);
+  const add = () => invoke("queue_playlist", { playlist: b.dataset.view.slice(LIST.length) }).then(() => queue.added(), fail);
+  openMenu([{ label: "Add to Up Next", run: add }], e.clientX, e.clientY);
 });
 $("sidebar").addEventListener("keydown", (e) => {
   const step = { ArrowUp: -1, ArrowDown: 1 }[e.key], all = [...$("sidebar").querySelectorAll("button")];

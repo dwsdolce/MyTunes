@@ -216,11 +216,11 @@ fn main() {
                 about::update_mac_menu(app.handle())?;
             }
             let connection = playback::Connection::default();
-            let (store, next, added) = queue::Store::load(&dir.join("queue.json"));
+            let (store, tracks) = queue::Store::load(&dir.join("queue.json"));
             let store = Arc::new(store);
             let playback = Playback::new(app.handle().clone(), Cache::open(&db)?, connection.clone(), store.clone());
             if let Ok(p) = &playback {
-                p.player().restore(next, added);
+                p.player().restore(tracks);
             }
             let playback = Mutex::new(playback.map_err(|e| format!("Playback isn’t available: {e:#}")));
             let (tx, rx) = channel();
@@ -256,7 +256,7 @@ fn main() {
             queue::up_next_rows,
             queue::history,
             queue::edit_queue,
-            queue::play_queue,
+            queue::go_on,
             queue::tidy_queue,
         ])
         .build(tauri::generate_context!())

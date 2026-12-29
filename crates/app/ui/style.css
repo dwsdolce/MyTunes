@@ -180,7 +180,9 @@ progress { height: 8px; accent-color: var(--select); }
 .thumb .no-cover { width: 36px; height: 36px; font-size: 16px; }
 .drop-line { position: absolute; left: 0; right: 0; height: 3px; background: var(--select); pointer-events: none; }
 #queue-empty { position: absolute; inset: 45% 30px auto; margin: 0; color: var(--dim); text-align: center; pointer-events: none; }
-#queue-foot { display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; border-top: 1px solid var(--line); color: var(--dim); }
+#queue-count { flex: 1; }
+#queue-foot button { color: var(--text); }
+#queue-foot { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-top: 1px solid var(--line); color: var(--dim); }
 
 #menu { position: fixed; max-height: calc(100vh - 8px); overflow-y: auto; z-index: 10; min-width: 190px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 6px 24px #0004; }
 #menu button { display: block; width: 100%; padding: 4px 10px 4px 26px; border: 0; border-radius: 4px; background: none; text-align: left; position: relative; }

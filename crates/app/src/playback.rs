@@ -111,8 +111,7 @@ impl Playback {
 
     /// Stops, and forgets Up Next and History.
     pub fn forget(&self) -> Result<()> {
-        self.player.stop()?;
-        self.player.clear_next();
+        self.player.reset()?;
         self.store.clear_history();
         self.store.save(self.player.saved())
     }

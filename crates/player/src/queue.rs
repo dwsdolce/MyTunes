@@ -1,23 +1,40 @@
-//! What was played, what is playing and what comes next.
+//! The list that is being played, and Up Next. Up Next is a list of its own: it
+//! holds only what the user puts there, and plays only when it is started.
 
 use std::collections::{HashSet, VecDeque};
 
-/// A place in the queue. The same track can be in it several times, so each
-/// place has a number of its own.
+/// A place in a list. The same track can be there several times, so each place
+/// has a number of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub number: u64,
     pub track: String,
 }
 
+/// What to keep until the program starts again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Saved {
+    /// The track that was playing.
+    pub current: Option<String>,
+    /// It came from Up Next.
+    pub from_up_next: bool,
+    pub up_next: Vec<String>,
+    /// What comes after it in the list that was playing.
+    pub rest: Vec<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct Queue {
+    /// What was played from the same list, for going back.
     pub past: Vec<Item>,
     pub current: Option<Item>,
-    pub next: VecDeque<Item>,
-    /// How many tracks at the start of `next` were put there by the user. The
-    /// others are the rest of the list that is being played.
-    added: usize,
+    /// A track to begin with again, because it wasn't played to its end.
+    pub interrupted: Option<Item>,
+    /// Up Next is playing. Tracks leave it as they start.
+    pub from_up_next: bool,
+    pub up_next: VecDeque<Item>,
+    /// The rest of the list that is playing, if that isn't Up Next.
+    rest: VecDeque<Item>,
     last: u64,
     /// Goes up with every change.
     pub version: u64,
@@ -34,120 +51,145 @@ impl Queue {
             .collect()
     }
 
-    /// Replaces everything. The tracks before `index` count as played.
-    pub fn replace(&mut self, tracks: Vec<String>, index: usize) {
-        let mut past = self.items(tracks);
-        self.next = past.split_off((index + 1).min(past.len())).into();
-        self.current = past.pop();
-        self.past = past;
-        self.added = 0;
+    /// What is left of the list that is playing.
+    pub fn coming(&self) -> &VecDeque<Item> {
+        if self.from_up_next { &self.up_next } else { &self.rest }
+    }
+
+    fn coming_mut(&mut self) -> &mut VecDeque<Item> {
+        if self.from_up_next { &mut self.up_next } else { &mut self.rest }
+    }
+
+    /// Forgets the list that is playing, before another one starts.
+    fn leave(&mut self, from_up_next: bool) {
+        self.past.clear();
+        self.rest.clear();
+        self.current = None;
+        self.interrupted = None;
+        self.from_up_next = from_up_next;
         self.version += 1;
     }
 
-    /// Goes to the next track, or to none.
+    /// Plays a list from `index` on.
+    pub fn play(&mut self, tracks: Vec<String>, index: usize) {
+        self.leave(false);
+        let mut past = self.items(tracks);
+        self.rest = past.split_off((index + 1).min(past.len())).into();
+        self.current = past.pop();
+        self.past = past;
+    }
+
+    /// Plays Up Next from this place on. The tracks before it are dropped.
+    pub fn play_up_next(&mut self, number: u64) -> bool {
+        let Some(at) = self.position(number) else { return false };
+        self.up_next.drain(..at);
+        if !self.from_up_next {
+            self.leave(true);
+        }
+        self.interrupted = None;
+        self.advance();
+        true
+    }
+
+    /// Goes to the next track of the list that is playing, or to none.
     pub fn advance(&mut self) {
+        let item = self.interrupted.take().or_else(|| self.coming_mut().pop_front());
+        self.go_to(item);
+    }
+
+    fn go_to(&mut self, item: Option<Item>) {
         self.past.extend(self.current.take());
-        self.current = self.next.pop_front();
-        self.added = self.added.saturating_sub(1);
+        self.current = item;
         self.version += 1;
     }
 
     /// Goes to the track before the current one.
     pub fn back(&mut self) {
-        self.put_back();
-        self.current = self.past.pop();
-    }
-
-    /// Makes the current track the next one.
-    pub fn put_back(&mut self) {
         if let Some(item) = self.current.take() {
-            self.next.push_front(item);
-            // Otherwise it would come between those that were added and the rest.
-            self.added += usize::from(self.added > 0);
-            self.version += 1;
+            self.coming_mut().push_front(item);
         }
+        self.current = self.past.pop();
+        self.version += 1;
     }
 
-    /// Goes to a track further on. Those in between are dropped.
-    pub fn jump(&mut self, number: u64) -> bool {
-        let Some(at) = self.position(number) else { return false };
-        self.next.drain(..at);
-        self.added = self.added.saturating_sub(at);
-        self.advance();
-        true
+    /// Keeps the current track for another try.
+    pub fn interrupt(&mut self) {
+        self.interrupted = self.current.take();
+        self.version += 1;
     }
 
-    /// Makes this the current track, without dropping others. False if it is
-    /// no longer in the queue.
+    /// Makes this the current track, if it still comes next in some place.
     pub fn pull(&mut self, number: u64) -> bool {
-        let Some(item) = self.position(number).and_then(|at| {
-            self.added -= usize::from(at < self.added);
-            self.next.remove(at)
-        }) else {
-            return false;
-        };
-        self.past.extend(self.current.replace(item));
-        self.version += 1;
+        let list = self.coming_mut();
+        let Some(item) = list.iter().position(|i| i.number == number).and_then(|at| list.remove(at)) else { return false };
+        self.go_to(Some(item));
         true
     }
 
-    /// Adds tracks to play next, or after those that were added earlier.
-    pub fn add(&mut self, tracks: Vec<String>, first: bool) {
+    /// Adds tracks to the end of Up Next.
+    pub fn add(&mut self, tracks: Vec<String>) {
         let items = self.items(tracks);
-        let at = if first { 0 } else { self.added };
-        self.added += items.len();
-        self.insert(at, items);
-    }
-
-    fn insert(&mut self, at: usize, items: Vec<Item>) {
-        let mut rest = self.next.split_off(at);
-        self.next.extend(items);
-        self.next.append(&mut rest);
+        self.up_next.extend(items);
         self.version += 1;
     }
 
+    /// Removes tracks from Up Next.
     pub fn remove(&mut self, numbers: &HashSet<u64>) {
-        self.added -= self.next.iter().take(self.added).filter(|i| numbers.contains(&i.number)).count();
-        self.next.retain(|i| !numbers.contains(&i.number));
+        self.up_next.retain(|i| !numbers.contains(&i.number));
         self.version += 1;
     }
 
-    /// Moves tracks to before another one, or to the end.
+    /// Moves tracks in Up Next to before another one, or to the end.
     pub fn shift(&mut self, numbers: &HashSet<u64>, before: Option<u64>) {
-        let to = before.map_or(Some(self.next.len()), |b| self.position(b));
         // What they should go before may have started in the meantime.
-        let to = to.unwrap_or(0);
-        let at = self.next.iter().take(to).filter(|i| !numbers.contains(&i.number)).count();
-        let items: Vec<Item> = self.next.iter().filter(|i| numbers.contains(&i.number)).cloned().collect();
+        let to = before.map_or(self.up_next.len(), |b| self.position(b).unwrap_or(0));
+        let at = self.up_next.iter().take(to).filter(|i| !numbers.contains(&i.number)).count();
+        let items: Vec<Item> = self.up_next.iter().filter(|i| numbers.contains(&i.number)).cloned().collect();
         self.remove(numbers);
-        if at <= self.added {
-            self.added += items.len();
+        let mut after = self.up_next.split_off(at);
+        self.up_next.extend(items);
+        self.up_next.append(&mut after);
+    }
+
+    /// Empties Up Next. Returns whether it was playing, which then has to stop.
+    pub fn clear_up_next(&mut self) -> bool {
+        self.up_next.clear();
+        self.version += 1;
+        let playing = self.from_up_next;
+        if playing {
+            self.leave(false);
         }
-        self.insert(at, items);
+        playing
     }
 
-    /// Forgets what comes next.
-    pub fn clear_next(&mut self) {
-        self.next.clear();
-        self.added = 0;
+    /// Keeps only the tracks for which `keep` is true, except the current one.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.up_next.retain(|i| keep(&i.track));
+        self.rest.retain(|i| keep(&i.track));
+        self.interrupted.take_if(|i| !keep(&i.track));
         self.version += 1;
     }
 
-    /// What to play when the program is started again, and how many of these
-    /// tracks were added. An unfinished track comes first.
-    pub fn saved(&self) -> (Vec<String>, usize) {
-        let tracks = self.current.iter().chain(&self.next).map(|i| i.track.clone()).collect();
-        (tracks, self.added + usize::from(self.current.is_some()))
+    pub fn saved(&self) -> Saved {
+        let tracks = |list: &VecDeque<Item>| list.iter().map(|i| i.track.clone()).collect();
+        let current = self.current.as_ref().or(self.interrupted.as_ref()).map(|i| i.track.clone());
+        Saved {
+            from_up_next: self.from_up_next && current.is_some(),
+            rest: if current.is_some() { tracks(&self.rest) } else { Vec::new() },
+            up_next: tracks(&self.up_next),
+            current,
+        }
     }
 
-    pub fn restore(&mut self, tracks: Vec<String>, added: usize) {
-        self.next = self.items(tracks).into();
-        self.added = added.min(self.next.len());
-        self.version += 1;
+    pub fn restore(&mut self, saved: Saved) {
+        self.leave(saved.from_up_next);
+        self.interrupted = self.items(saved.current.into_iter().collect()).pop();
+        self.up_next = self.items(saved.up_next).into();
+        self.rest = self.items(saved.rest).into();
     }
 
     fn position(&self, number: u64) -> Option<usize> {
-        self.next.iter().position(|i| i.number == number)
+        self.up_next.iter().position(|i| i.number == number)
     }
 }
 
@@ -159,21 +201,22 @@ mod tests {
         s.chars().map(String::from).collect()
     }
 
-    fn queue(s: &str, index: usize) -> Queue {
+    /// Plays `list` from `index` on, with `up_next` waiting.
+    fn queue(list: &str, index: usize, up_next: &str) -> Queue {
         let mut q = Queue::default();
-        q.replace(tracks(s), index);
+        q.play(tracks(list), index);
+        q.add(tracks(up_next));
         q
     }
 
-    /// Such as "ab [c] XY|de": played, current, added, and the rest.
+    /// Such as "ab [c] de|XY": played, current, the rest of the list, and Up Next.
     fn shown(q: &Queue) -> String {
         let text = |i: &mut dyn Iterator<Item = &Item>| i.map(|i| i.track.as_str()).collect::<String>();
-        let (added, rest) = (text(&mut q.next.iter().take(q.added)), text(&mut q.next.iter().skip(q.added)));
-        format!("{} [{}] {added}|{rest}", text(&mut q.past.iter()), text(&mut q.current.iter()))
+        format!("{} [{}] {}|{}", text(&mut q.past.iter()), text(&mut q.current.iter()), text(&mut q.rest.iter()), text(&mut q.up_next.iter()))
     }
 
     fn numbers(q: &Queue, s: &str) -> HashSet<u64> {
-        q.next.iter().filter(|i| s.contains(&i.track)).map(|i| i.number).collect()
+        q.up_next.iter().chain(&q.rest).filter(|i| s.contains(&i.track)).map(|i| i.number).collect()
     }
 
     fn number(q: &Queue, s: &str) -> u64 {
@@ -181,67 +224,98 @@ mod tests {
     }
 
     #[test]
-    fn plays_added_tracks_before_the_rest() {
-        let mut q = queue("abcd", 1);
-        assert_eq!(shown(&q), "a [b] |cd");
-        q.add(tracks("XY"), false);
-        q.add(tracks("Z"), false);
-        q.add(tracks("N"), true);
-        assert_eq!(shown(&q), "a [b] NXYZ|cd");
+    fn a_list_plays_on_without_up_next() {
+        let mut q = queue("abcd", 1, "XY");
+        assert_eq!(shown(&q), "a [b] cd|XY");
         q.advance();
-        assert_eq!(shown(&q), "ab [N] XYZ|cd");
+        assert_eq!(shown(&q), "ab [c] d|XY");
         q.back();
-        assert_eq!(shown(&q), "a [b] NXYZ|cd");
-        q.replace(tracks("ef"), 0);
-        assert_eq!(shown(&q), " [e] |f", "playing something else clears it");
+        q.back();
+        assert_eq!(shown(&q), " [a] bcd|XY");
+        q.play(tracks("ef"), 0);
+        assert_eq!(shown(&q), " [e] f|XY", "another list leaves it alone too");
         q.advance();
         q.advance();
-        assert_eq!(shown(&q), "ef [] |");
+        assert_eq!(shown(&q), "ef [] |XY", "it isn't started at the end");
     }
 
     #[test]
-    fn jumps_and_pulls() {
-        let mut q = queue("abcd", 0);
-        q.add(tracks("XYZ"), false);
-        assert!(q.jump(number(&q, "Y")));
-        assert_eq!(shown(&q), "a [Y] Z|bcd", "what is skipped is dropped");
-        assert!(q.pull(number(&q, "c")));
-        assert_eq!(shown(&q), "aY [c] Z|bd");
+    fn up_next_plays_when_it_is_started() {
+        let mut q = queue("abcd", 1, "VWXYZ");
+        assert!(q.play_up_next(number(&q, "W")));
+        assert_eq!(shown(&q), " [W] |XYZ", "the list and what is skipped are dropped");
+        q.advance();
+        assert_eq!(shown(&q), "W [X] |YZ");
+        q.back();
+        assert_eq!(shown(&q), " [W] |XYZ");
+        q.add(tracks("N"));
+        assert!(q.play_up_next(number(&q, "Z")));
+        assert_eq!(shown(&q), "W [Z] |N");
+        q.play(tracks("ef"), 0);
+        assert_eq!(shown(&q), " [e] f|N", "the interrupted track isn't put back");
+        assert!(q.play_up_next(number(&q, "N")));
+        q.advance();
+        assert_eq!(shown(&q), "N [] |", "and then it ends");
+        assert!(!q.play_up_next(0));
+    }
+
+    #[test]
+    fn clearing_ends_only_what_plays_from_it() {
+        let mut q = queue("abc", 0, "XY");
+        assert!(!q.clear_up_next());
+        assert_eq!(shown(&q), " [a] bc|");
+        q.add(tracks("XY"));
+        q.play_up_next(number(&q, "X"));
+        assert!(q.clear_up_next());
+        assert_eq!(shown(&q), " [] |");
+    }
+
+    #[test]
+    fn takes_what_mpv_has_already_started() {
+        let mut q = queue("abc", 0, "XYZ");
+        assert!(q.pull(number(&q, "b")));
+        assert_eq!(shown(&q), "a [b] c|XYZ");
+        assert!(!q.pull(number(&q, "Y")), "that list isn't playing");
+        q.play_up_next(number(&q, "X"));
         assert!(q.pull(number(&q, "Z")));
-        assert_eq!(shown(&q), "aYc [Z] |bd");
-        assert!(!q.jump(0) && !q.pull(0));
-        assert_eq!(shown(&q), "aYc [Z] |bd");
+        assert_eq!(shown(&q), "X [Z] |Y");
     }
 
     #[test]
     fn removes_and_moves() {
-        let mut q = queue("abcdef", 0);
-        q.add(tracks("XYZ"), false);
-        q.remove(&numbers(&q, "Yc"));
-        assert_eq!(shown(&q), " [a] XZ|bdef");
-        q.shift(&numbers(&q, "Xe"), Some(number(&q, "d")));
-        assert_eq!(shown(&q), " [a] Z|bXedf");
-        q.shift(&numbers(&q, "Zd"), None);
-        assert_eq!(shown(&q), " [a] |bXefZd");
-        q.shift(&numbers(&q, "ef"), Some(number(&q, "b")));
-        assert_eq!(shown(&q), " [a] ef|bXZd", "tracks moved to the top count as added");
-        q.shift(&numbers(&q, "fb"), Some(number(&q, "f")));
-        assert_eq!(shown(&q), " [a] efb|XZd", "onto one of themselves");
-        q.shift(&numbers(&q, "Z"), Some(0));
-        assert_eq!(shown(&q), " [a] Zefb|Xd", "before one that has just started");
-        q.clear_next();
-        assert_eq!(shown(&q), " [a] |");
+        let mut q = queue("ab", 0, "UVWXYZ");
+        q.remove(&numbers(&q, "Vb"));
+        assert_eq!(shown(&q), " [a] b|UWXYZ", "only from Up Next");
+        q.shift(&numbers(&q, "UY"), Some(number(&q, "Z")));
+        assert_eq!(shown(&q), " [a] b|WXUYZ");
+        q.shift(&numbers(&q, "WU"), None);
+        assert_eq!(shown(&q), " [a] b|XYZWU");
+        q.shift(&numbers(&q, "XZ"), Some(number(&q, "Z")));
+        assert_eq!(shown(&q), " [a] b|YXZWU", "onto one of themselves");
+        q.shift(&numbers(&q, "U"), Some(0));
+        assert_eq!(shown(&q), " [a] b|UYXZW", "before one that has just started");
+        q.retain(|t| !"Yb".contains(t));
+        assert_eq!(shown(&q), " [a] |UXZW");
     }
 
     #[test]
     fn goes_on_after_a_restart() {
-        let mut q = queue("abc", 1);
-        q.add(tracks("X"), false);
-        let (saved, added) = q.saved();
-        let mut q = Queue::default();
-        q.restore(saved, added);
-        assert_eq!(shown(&q), " [] bX|c");
-        q.advance();
-        assert_eq!(shown(&q), " [b] X|c");
+        for from_up_next in [false, true] {
+            let mut q = queue("abc", 1, "XYZ");
+            if from_up_next {
+                q.play_up_next(number(&q, "Y"));
+            }
+            let saved = q.saved();
+            let mut q = Queue::default();
+            q.restore(saved.clone());
+            assert_eq!(q.saved(), saved);
+            assert_eq!(shown(&q), if from_up_next { " [] |Z" } else { " [] c|XYZ" });
+            q.advance();
+            q.advance();
+            assert_eq!(shown(&q), if from_up_next { "Y [Z] |" } else { "b [c] |XYZ" });
+            q.restore(saved);
+            q.play_up_next(number(&q, "Z"));
+            assert_eq!(shown(&q), " [Z] |", "not the interrupted track");
+        }
     }
 }

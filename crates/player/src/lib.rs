@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use mpv::{End, Event, Mpv};
-pub use queue::Item;
+pub use queue::{Item, Saved};
 use queue::Queue;
 
 /// Give up after this many tracks in a row that can't be played.
@@ -102,21 +102,22 @@ impl Player {
         Ok(Self { shared, thread: Some(thread) })
     }
 
-    /// Replaces the queue and plays the track at `index`.
+    /// Plays a list from `index` on. Up Next stays as it is.
     pub fn play(&self, tracks: Vec<String>, index: usize) -> Result<()> {
         if index >= tracks.len() {
             bail!("there is no such track in the queue");
         }
         let mut q = self.shared.inner.lock().unwrap();
-        q.queue.replace(tracks, index);
+        q.queue.play(tracks, index);
         q.failures = 0;
         self.shared.start(&mut q)
     }
 
-    /// Starts what comes next if nothing is playing. Returns whether it did.
-    pub fn play_queue(&self) -> Result<bool> {
+    /// Goes on with the track that was interrupted, if nothing is playing.
+    /// Returns whether there was one.
+    pub fn go_on(&self) -> Result<bool> {
         let mut q = self.shared.inner.lock().unwrap();
-        if q.queue.current.is_some() || q.queue.next.is_empty() {
+        if q.queue.current.is_some() || q.queue.interrupted.is_none() {
             return Ok(false);
         }
         q.failures = 0;
@@ -124,21 +125,12 @@ impl Player {
         self.shared.start(&mut q).map(|_| true)
     }
 
-    /// Plays a track that comes later. Those before it are dropped.
-    pub fn jump(&self, number: u64) -> Result<()> {
+    /// Plays Up Next from this place on. The tracks before it are dropped.
+    pub fn play_up_next(&self, number: u64) -> Result<()> {
         let mut q = self.shared.inner.lock().unwrap();
-        if !q.queue.jump(number) {
+        if !q.queue.play_up_next(number) {
             return Ok(());
         }
-        q.failures = 0;
-        self.shared.start(&mut q)
-    }
-
-    /// Plays a track now and then goes on with the queue.
-    pub fn play_now(&self, track: String) -> Result<()> {
-        let mut q = self.shared.inner.lock().unwrap();
-        q.queue.add(vec![track], true);
-        q.queue.advance();
         q.failures = 0;
         self.shared.start(&mut q)
     }
@@ -149,9 +141,9 @@ impl Player {
         self.shared.prepare(&mut q, false);
     }
 
-    /// Adds tracks to play next, or after those that were added earlier.
-    pub fn add(&self, tracks: Vec<String>, first: bool) {
-        self.edit(|q| q.add(tracks, first));
+    /// Adds tracks to the end of Up Next.
+    pub fn add(&self, tracks: Vec<String>) {
+        self.edit(|q| q.add(tracks));
     }
 
     pub fn remove(&self, numbers: &HashSet<u64>) {
@@ -163,25 +155,39 @@ impl Player {
         self.edit(|q| q.shift(numbers, before));
     }
 
-    /// Empties the queue. The current track plays on.
-    pub fn clear_next(&self) {
-        self.edit(Queue::clear_next);
+    /// Empties Up Next. If it is playing, this stops it.
+    pub fn clear_up_next(&self) -> Result<()> {
+        let mut q = self.shared.inner.lock().unwrap();
+        if q.queue.clear_up_next() { self.shared.stop(&mut q) } else { Ok(()) }
     }
 
-    /// The version of the queue, and what comes next.
+    /// Stops, and forgets everything.
+    pub fn reset(&self) -> Result<()> {
+        let mut q = self.shared.inner.lock().unwrap();
+        self.shared.stop(&mut q)?;
+        q.queue.restore(Saved::default());
+        Ok(())
+    }
+
+    /// Drops the tracks that are not to be kept, except the current one.
+    pub fn retain(&self, keep: impl Fn(&str) -> bool) {
+        self.edit(|q| q.retain(keep));
+    }
+
+    /// The version of the queue, and Up Next.
     pub fn up_next(&self) -> (u64, Vec<Item>) {
         let q = self.shared.inner.lock().unwrap();
-        (q.queue.version, q.queue.next.iter().cloned().collect())
+        (q.queue.version, q.queue.up_next.iter().cloned().collect())
     }
 
     /// What to give to [`Self::restore`] when the program starts again.
-    pub fn saved(&self) -> (Vec<String>, usize) {
+    pub fn saved(&self) -> Saved {
         self.shared.inner.lock().unwrap().queue.saved()
     }
 
-    /// Sets what comes next, without playing it.
-    pub fn restore(&self, tracks: Vec<String>, added: usize) {
-        self.edit(|q| q.restore(tracks, added));
+    /// Sets the lists, without playing them.
+    pub fn restore(&self, saved: Saved) {
+        self.edit(|q| q.restore(saved));
     }
 
     pub fn set_paused(&self, paused: bool) -> Result<()> {
@@ -282,7 +288,7 @@ impl Shared {
         q.starting = result.is_ok();
         if let Err(e) = &result {
             // Keep it, for another try later.
-            q.queue.put_back();
+            q.queue.interrupt();
             q.state.error = Some(format!("{e:#}"));
             self.stop(q)?;
         }
@@ -292,7 +298,7 @@ impl Shared {
     /// Lets mpv open the next track, so that it can go on without a gap. Only
     /// needed if that is another one than before, unless `always`.
     fn prepare(&self, q: &mut Inner, always: bool) {
-        let next = q.queue.next.front().cloned();
+        let next = q.queue.coming().front().cloned();
         // Once a track starts, this is called again.
         if q.queue.current.is_none() || q.starting || !always && q.prepared == next.as_ref().map(|i| i.number) {
             return;
@@ -322,7 +328,7 @@ impl Shared {
     /// before the next one was added, or one was added at the last moment.
     /// Returns whether it did.
     fn resume(&self, q: &mut Inner) -> bool {
-        if q.entries.is_empty() || q.queue.next.is_empty() {
+        if q.entries.is_empty() || q.queue.coming().is_empty() {
             return false;
         }
         q.queue.advance();
@@ -350,7 +356,7 @@ impl Shared {
                     q.state = State {
                         track: q.queue.current.as_ref().map(|i| i.track.clone()),
                         index: q.queue.past.len(),
-                        count: q.queue.past.len() + 1 + q.queue.next.len(),
+                        count: q.queue.past.len() + 1 + q.queue.coming().len(),
                         paused: q.state.paused,
                         position: 0.0,
                         duration: q.duration,
@@ -537,36 +543,45 @@ mod tests {
         let playing = |rx: &Receiver<State>, f: &str| until(rx, f, |s| s.track.as_deref() == Some(f) && s.position > 0.0);
         let (p, rx) = player(0.0, &[("ao", "null")]);
         // Nothing plays until it is asked for.
-        p.restore(vec![a.clone(), b.clone(), c.clone()], 0);
+        p.restore(Saved { current: Some(a.clone()), rest: vec![b.clone(), c.clone()], ..Default::default() });
         assert_eq!(p.state().track, None);
-        assert!(p.play_queue().unwrap());
+        assert!(p.go_on().unwrap());
         playing(&rx, &a);
-        assert!(!p.play_queue().unwrap());
-        // mpv has b ready by now, but x and y come first.
-        p.add(vec![x.clone()], true);
-        p.add(vec![y.clone()], false);
+        assert!(!p.go_on().unwrap());
+        // The list plays on, whatever is in Up Next.
+        p.add(vec![x.clone(), y.clone(), c.clone(), a.clone()]);
+        playing(&rx, &b);
+        let next = p.up_next().1;
+        assert_eq!(next.len(), 4);
+        p.play_up_next(next[0].number).unwrap();
         playing(&rx, &x);
-        let (_, next) = p.up_next();
-        assert_eq!(next.iter().map(|i| &i.track).collect::<Vec<_>>(), [&y, &b, &c]);
-        p.remove(&HashSet::from([next[0].number]));
-        p.shift(&HashSet::from([next[2].number]), Some(next[1].number));
-        playing(&rx, &c);
+        // mpv has y ready by now.
+        p.remove(&HashSet::from([next[1].number]));
+        p.shift(&HashSet::from([next[3].number]), Some(next[2].number));
+        playing(&rx, &a);
         p.previous().unwrap();
         playing(&rx, &x);
-        p.jump(p.up_next().1[1].number).unwrap();
+        assert_eq!(p.up_next().1.len(), 2);
+        p.play_up_next(p.up_next().1[1].number).unwrap();
+        playing(&rx, &c);
+        // It stops when Up Next is empty.
+        let s = until(&rx, "the end", |s| s.track.as_ref() != Some(&c));
+        assert_eq!((s.track, s.error), (None, None));
+        // Clearing stops only what plays from it.
+        p.play(vec![a.clone(), b.clone()], 0).unwrap();
+        p.add(vec![x.clone()]);
+        playing(&rx, &a);
+        p.clear_up_next().unwrap();
         playing(&rx, &b);
-        p.play_now(y.clone()).unwrap();
-        playing(&rx, &y);
-        p.add(vec![a.clone(), b], false);
-        p.clear_next();
-        let s = until(&rx, "the end", |s| s.track.is_none());
-        assert!(s.error.is_none() && p.up_next().1.is_empty());
-        // Stopping keeps what comes next.
-        p.play(vec![a, x], 0).unwrap();
-        until(&rx, "playing", |s| s.track.is_some());
-        p.stop().unwrap();
-        until(&rx, "stopped", |s| s.track.is_none());
-        assert_eq!(p.up_next().1.len(), 1);
+        p.add(vec![x.clone(), y]);
+        p.play_up_next(p.up_next().1[0].number).unwrap();
+        playing(&rx, &x);
+        p.clear_up_next().unwrap();
+        let s = until(&rx, "stopped", |s| s.track.as_ref() != Some(&x));
+        assert_eq!(s.track, None);
+        p.play(vec![a, b], 0).unwrap();
+        p.reset().unwrap();
+        assert_eq!(p.saved(), Saved::default());
         drop(p);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -578,7 +593,8 @@ mod tests {
         let short = dir.join("short.wav").to_string_lossy().into_owned();
         wav(Path::new(&short), &vec![0; RATE / 5]);
         let (p, rx) = player(0.0, &[("ao", "null")]);
-        p.play(vec![short.clone(); 40], 0).unwrap();
+        p.add(vec![short.clone(); 40]);
+        p.play_up_next(p.up_next().1[0].number).unwrap();
         let end = Instant::now() + Duration::from_secs(4);
         for n in 0.. {
             if Instant::now() > end {
@@ -586,14 +602,14 @@ mod tests {
             }
             let (_, next) = p.up_next();
             match n % 3 {
-                0 => p.add(vec![short.clone()], true),
+                0 => p.add(vec![short.clone()]),
                 1 => p.remove(&next.iter().take(1).map(|i| i.number).collect()),
                 _ => p.shift(&next.iter().take(1).map(|i| i.number).collect(), None),
             }
             std::thread::sleep(Duration::from_millis(17));
             assert!(p.state().track.is_some() || n < 30, "it stopped after change {n}");
         }
-        p.clear_next();
+        p.clear_up_next().unwrap();
         until(&rx, "the end", |s| s.track.is_none());
         assert_eq!(p.state().error, None);
         drop(p);
