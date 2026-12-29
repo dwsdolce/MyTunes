@@ -9,9 +9,9 @@ use mytunes_jellyfin::{Track, UserData};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::browse::Field;
-use crate::{composer, text};
+use crate::{composer, playlists, text};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE track (
@@ -70,19 +70,24 @@ impl Cache {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 3 {
-            // Only the order of composers differs.
+        if version == 3 || version == 4 {
             let tx = db.transaction()?;
-            sort_composers_as_shown(&tx)?;
-            rebuild_facets(&tx)?;
+            if version == 3 {
+                // Only the order of composers differs.
+                sort_composers_as_shown(&tx)?;
+                rebuild_facets(&tx)?;
+            }
+            tx.execute_batch(playlists::SCHEMA)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         } else if version != SCHEMA_VERSION {
             // Everything here comes from the server, so an old layout is
             // dropped and filled again by the next sync.
             let tx = db.transaction()?;
-            tx.execute_batch("DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS facet; DROP TABLE IF EXISTS value; DROP TABLE IF EXISTS track;")?;
+            tx.execute_batch("DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS facet; DROP TABLE IF EXISTS value; DROP TABLE IF EXISTS track;
+               DROP TABLE IF EXISTS playlist; DROP TABLE IF EXISTS playlist_entry;")?;
             tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(playlists::SCHEMA)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -155,7 +160,8 @@ impl Cache {
     /// Removes everything, for example when the user signs out.
     pub fn clear(&mut self) -> Result<()> {
         let tx = self.db.transaction()?;
-        tx.execute_batch("DELETE FROM facet; DELETE FROM value; DELETE FROM track; DELETE FROM meta;")?;
+        tx.execute_batch("DELETE FROM facet; DELETE FROM value; DELETE FROM track; DELETE FROM meta;
+             DELETE FROM playlist_entry; DELETE FROM playlist;")?;
         Ok(tx.commit()?)
     }
 

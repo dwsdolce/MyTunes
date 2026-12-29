@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use mytunes_library::{Cache, Field, Filter, PaneValue, SortBy, TrackRow};
+use mytunes_library::{Cache, Field, Filter, PaneValue, PlaylistInfo, SortBy, TrackRow};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, RunEvent, State, WindowEvent};
 
@@ -41,6 +41,8 @@ fn text(e: impl Into<anyhow::Error>) -> String {
 struct Query {
     panes: Vec<(Field, Vec<i64>)>,
     search: String,
+    /// The id of the playlist to show, if any.
+    playlist: Option<String>,
     sort: SortBy,
     descending: bool,
 }
@@ -58,7 +60,7 @@ struct Browse {
 
 #[tauri::command(async)]
 fn browse(app: State<App>, query: Query) -> Reply<Browse> {
-    let filter = Filter { panes: query.panes, search: query.search };
+    let filter = Filter { panes: query.panes, search: query.search, playlist: query.playlist };
     let view = app.cache.lock().unwrap().view(filter, query.sort, query.descending).map_err(text)?;
     let mut list = app.list.lock().unwrap();
     list.0 += 1;
@@ -72,6 +74,11 @@ fn browse(app: State<App>, query: Query) -> Reply<Browse> {
         albums: view.albums,
         duration_ms: view.duration_ms,
     })
+}
+
+#[tauri::command(async)]
+fn playlists(app: State<App>) -> Reply<Vec<PlaylistInfo>> {
+    app.cache.lock().unwrap().playlists().map_err(text)
 }
 
 /// Part of the current track list, or nothing if the list has changed since.
@@ -212,7 +219,7 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("art", |ctx, request, responder| {
             artwork::answer(ctx.app_handle().clone(), request.uri().path().to_string(), responder);
         })
-        .invoke_handler(tauri::generate_handler![start, browse, rows, rows_at, sign_in, sign_out, play, control])
+        .invoke_handler(tauri::generate_handler![start, browse, playlists, rows, rows_at, sign_in, sign_out, play, control])
         .build(tauri::generate_context!())
         .expect("cannot start MyTunes")
         .run(|handle, event| {

@@ -34,7 +34,7 @@ const defaults = {
   panes: ["genre", "composer", "artist", "album"],
   columns: ["name", "time", "artist", "composer", "album", "genre", "year"],
   layout: 2, widths: {}, sort: "artist", descending: false, height: 0.38, dates: true, volume: 100, levelling: "album",
-  artwork: true, art: 160, show: "songs", sidebar: true, side: 180, albumSort: "album",
+  artwork: true, art: 160, show: "songs", sidebar: true, side: 180, albumSort: "album", listSorts: {}, listArtwork: true,
 };
 const stored = (() => {
   try { return JSON.parse(localStorage.getItem("view")) ?? {}; } catch { return {}; }
@@ -54,11 +54,24 @@ const SHOWS = {
   songs: { label: "Songs" },
   genres: { label: "Genres", names: "genre", sort: "album" },
 };
-if (!SHOWS[view.show]) view.show = defaults.show;
+const LIST = "playlist:"; // before the id of a playlist, in `view.show`
+if (!SHOWS[view.show] && !view.show.startsWith(LIST)) view.show = defaults.show;
 const ALBUM_SORTS = { album: "Album name", album_artist: "Album artist" };
 if (!ALBUM_SORTS[view.albumSort]) view.albumSort = defaults.albumSort;
-/** What the current view is sorted by. */
-const sortedBy = () => (view.show === "albums" ? view.albumSort : SHOWS[view.show].sort ?? view.sort);
+/** The id of the playlist that is shown, if any. */
+const playlist = () => (view.show.startsWith(LIST) ? view.show.slice(LIST.length) : undefined);
+/** What the current view is sorted by, and whether from high to low. */
+const sorting = () => (playlist() ? view.listSorts[playlist()] ?? ["position", false] : view.show === "songs" ? [view.sort, view.descending]
+  : [view.show === "albums" ? view.albumSort : SHOWS[view.show].sort, false]);
+/** Sorts the track list by a column, or turns the order around. */
+function sortTracks(c) {
+  const [now, descending] = sorting(), next = [c, now === c && !descending];
+  if (playlist()) view.listSorts[playlist()] = next;
+  else [view.sort, view.descending] = next;
+  save();
+  drawColumns();
+  refresh({ top: true });
+}
 const save = () => localStorage.setItem("view", JSON.stringify(view));
 
 /** Leaves out dates such as "(1685-1750)" if the user has hidden them. */
@@ -124,9 +137,10 @@ function makePane(field, fixed = false) {
 let panes = view.panes.map(makePane);
 $("browser").append(...panes.map((p) => p.root));
 const names = Object.fromEntries(Object.entries(SHOWS).filter(([, s]) => s.names).map(([v, s]) => [v, makePane(s.names, true)]));
-const songs = () => view.show === "songs";
+/** Whether the track list is shown: all songs or a playlist. */
+const songs = () => view.show === "songs" || !!playlist();
 /** The lists that narrow down what is shown now. */
-const narrowing = () => (songs() ? panes : names[view.show] ? [names[view.show]] : []);
+const narrowing = () => (playlist() ? [] : songs() ? panes : names[view.show] ? [names[view.show]] : []);
 
 function panesChanged() {
   view.panes = panes.map((p) => p.field);
@@ -184,7 +198,14 @@ function track(i) {
 /** Plays from a row, going on to the end of the list or of a part of it. */
 const play = (index, start = 0, count = total) => invoke("play", { version, index, start, count }).catch(playFailed);
 
-const width = (c) => view.widths[c] ?? COLUMNS[c].width;
+// The number of a row, in playlists.
+const NUMBER = { label: "#", width: 46, number: true };
+const column = (c) => COLUMNS[c] ?? NUMBER;
+/** Playlists have a switch of their own for the covers. */
+const artworkSwitch = () => (playlist() ? "listArtwork" : "artwork");
+const artwork = () => view[artworkSwitch()];
+const shownColumns = () => (playlist() ? ["position", ...view.columns] : view.columns);
+const width = (c) => view.widths[c] ?? column(c).width;
 
 const coverLayer = document.createElement("div");
 coverLayer.id = "covers";
@@ -194,12 +215,13 @@ const tracks = new List($("track-list"), {
     row.classList.add("track");
     row.classList.toggle("selected", picked.has(i));
     row.classList.toggle("playing", !!t && t.id === playing.track);
-    while (row.childElementCount > view.columns.length) row.lastChild.remove();
-    view.columns.forEach((c, n) => {
+    const columns = shownColumns();
+    while (row.childElementCount > columns.length) row.lastChild.remove();
+    columns.forEach((c, n) => {
       const cell = row.children[n] ?? row.appendChild(document.createElement("span"));
-      cell.className = COLUMNS[c].number ? "cell number" : "cell";
+      cell.className = column(c).number ? "cell number" : "cell";
       cell.style.width = `${width(c)}px`;
-      cell.textContent = t ? (COLUMNS[c].text?.(t) ?? t[c] ?? "") : "";
+      cell.textContent = c === "position" ? i + 1 : t ? (COLUMNS[c].text?.(t) ?? t[c] ?? "") : "";
     });
   },
   select(i, { toggle, from }) {
@@ -216,29 +238,24 @@ $("track-list").append(coverLayer);
 $("track-list").addEventListener("scroll", () => ($("columns").scrollLeft = $("track-list").scrollLeft));
 
 function drawColumns() {
-  const bar = document.createElement("div");
-  if (view.artwork) bar.append(...artTitle());
-  for (const c of view.columns) {
+  const bar = document.createElement("div"), [sort, descending] = sorting();
+  if (artwork()) bar.append(...artTitle());
+  for (const c of shownColumns()) {
     const b = document.createElement("button");
-    b.className = COLUMNS[c].number ? "column number" : "column";
+    b.className = column(c).number ? "column number" : "column";
     b.dataset.column = c;
     b.style.width = `${width(c)}px`;
-    b.textContent = COLUMNS[c].label;
-    if (view.sort === c) {
-      b.ariaSort = view.descending ? "descending" : "ascending";
-      b.textContent += view.descending ? " ▾" : " ▴";
+    b.textContent = column(c).label;
+    if (sort === c) {
+      b.ariaSort = descending ? "descending" : "ascending";
+      b.textContent += descending ? " ▾" : " ▴";
     }
     b.addEventListener("click", () => {
-      if (b.moved) return;
-      view.descending = view.sort === c && !view.descending;
-      view.sort = c;
-      save();
-      drawColumns();
-      refresh({ top: true });
+      if (!b.moved) sortTracks(c);
     });
-    b.addEventListener("pointerdown", (e) => { if (!e.button) moveColumn(b, e); });
+    b.addEventListener("pointerdown", (e) => { if (!e.button && c !== "position") moveColumn(b, e); });
     b.addEventListener("keydown", (e) => {
-      const step = e.altKey && { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      const step = e.altKey && c !== "position" && { ArrowLeft: -1, ArrowRight: 1 }[e.key];
       if (!step) return;
       e.preventDefault();
       const i = view.columns.indexOf(c);
@@ -275,14 +292,9 @@ function artTitle() {
   const b = document.createElement("button"), grip = document.createElement("span");
   b.id = "art-title";
   b.textContent = "Album by Artist";
-  if (view.sort === "album_artist") b.ariaSort = view.descending ? "descending" : "ascending";
-  b.addEventListener("click", () => {
-    view.descending = view.sort === "album_artist" && !view.descending;
-    view.sort = "album_artist";
-    save();
-    drawColumns();
-    refresh({ top: true });
-  });
+  const [sort, descending] = sorting();
+  if (sort === "album_artist") b.ariaSort = descending ? "descending" : "ascending";
+  b.addEventListener("click", () => sortTracks("album_artist"));
   grip.className = "grip";
   grip.title = "Drag to resize the covers";
   grip.addEventListener("pointerdown", (e) => {
@@ -301,29 +313,29 @@ function artTitle() {
 let albums = [];
 /** Gives the list the albums, if covers are to be shown beside them. */
 const grouping = () => ({
-  starts: view.artwork ? albums : [],
+  starts: artwork() ? albums : [],
   // A cover has 4 pixels of space above and below it.
   least: Math.ceil((view.art - 12 + 8) / ROW),
   side: view.art,
 });
 
 function toggleArtwork() {
-  view.artwork = !view.artwork;
+  view[artworkSwitch()] = !artwork();
   save();
   drawColumns();
   tracks.setGroups(grouping());
 }
 
 function sizeTracks() {
-  const side = view.artwork ? view.art : 0;
+  const side = artwork() ? view.art : 0;
   $("tracks").style.setProperty("--art", `${side}px`);
-  $("tracks").style.setProperty("--all", `${view.columns.reduce((n, c) => n + width(c), side)}px`);
+  $("tracks").style.setProperty("--all", `${shownColumns().reduce((n, c) => n + width(c), side)}px`);
   tracks.schedule();
 }
 
 /** Makes a column just wide enough for its title and the rows on screen. */
 function fitColumn(c) {
-  const n = view.columns.indexOf(c), box = $("track-list").getBoundingClientRect();
+  const n = shownColumns().indexOf(c), box = $("track-list").getBoundingClientRect();
   const cells = [...tracks.rows.children].filter((row) => {
     const r = row.getBoundingClientRect();
     return r.bottom > box.top && r.top < box.bottom;
@@ -360,7 +372,7 @@ function moveColumn(b, e) {
     if (m.clientX < box.left + 20) list.scrollLeft -= 12;
     else if (m.clientX > box.right - 20) list.scrollLeft += 12;
     $("columns").scrollLeft = list.scrollLeft;
-    const all = [...$("columns").querySelectorAll(".column")].map((o) => o.getBoundingClientRect());
+    const all = [...$("columns").querySelectorAll(".column:not([data-column=position])")].map((o) => o.getBoundingClientRect());
     to = all.filter((r) => m.clientX > r.left + r.width / 2).length;
     const x = to < all.length ? all[to].left : all.at(-1).right;
     mark.style.left = `${Math.max(0, x - b.parentElement.getBoundingClientRect().left - 1)}px`;
@@ -433,6 +445,8 @@ const focusView = () => (songs() ? $("track-list") : $("album-list")).focus();
 /** Puts the parts of the current view in the window, still empty. */
 function arrange() {
   $("library").hidden = !songs();
+  $("browser").hidden = $("splitter").hidden = !!playlist();
+  drawColumns();
   $("album-view").hidden = songs();
   blocks = new Map();
   total = 0;
@@ -440,12 +454,40 @@ function arrange() {
   albums = [];
   Object.assign(tracks, grouping());
   tracks.setCount(0);
-  albumList.clear(view.show === "albums", sortedBy());
+  albumList.clear(view.show === "albums", sorting()[0]);
   $("names").hidden = !names[view.show];
   $("names").replaceChildren(...(names[view.show] ? [names[view.show].root] : []));
   names[view.show]?.list.render();
   $(songs() ? "tracks" : "albums-box").append($("empty"));
+  markView();
+}
+
+function markView() {
   for (const b of $("sidebar").querySelectorAll("button")) b.ariaCurrent = b.dataset.view === view.show ? "page" : null;
+}
+
+let playlists = [];
+
+/** Lists the playlists in the sidebar. */
+async function loadPlaylists() {
+  let now;
+  try { now = await invoke("playlists"); } catch (e) { return fail(e); }
+  if (JSON.stringify(now) !== JSON.stringify(playlists)) {
+    playlists = now;
+    $("playlists-title").hidden = !now.length;
+    $("playlists").replaceChildren(...now.map((p) => {
+      const b = document.createElement("button"), name = document.createElement("span");
+      b.innerHTML = '<svg viewBox="0 0 20 20"><path d="M3 4.5h9M3 8.5h9M3 12.5h5M13.5 15V7.5l4-1"/><ellipse cx="11.6" cy="15" rx="2" ry="1.7"/></svg>';
+      b.dataset.view = LIST + p.id;
+      b.title = `${p.name}\n${p.tracks.toLocaleString()} ${p.tracks === 1 ? "track" : "tracks"}`;
+      name.textContent = p.name;
+      b.append(name);
+      return b;
+    }));
+    markView();
+  }
+  // It may have been deleted.
+  if (playlist() && !now.some((p) => p.id === playlist())) show("songs");
 }
 
 let latest = 0;
@@ -456,7 +498,7 @@ async function refresh({ top = false, scroll } = {}) {
   const mine = ++latest, shown = narrowing();
   const query = {
     panes: shown.map((p) => [p.field, [...p.selected]]), search: $("search").value,
-    sort: sortedBy(), descending: songs() && view.descending,
+    playlist: playlist(), sort: sorting()[0], descending: sorting()[1],
   };
   let r, first;
   try {
@@ -484,8 +526,10 @@ async function refresh({ top = false, scroll } = {}) {
   }
   const days = r.duration_ms / 86400000, hours = r.duration_ms / 3600000;
   const length = days >= 1 ? `${days.toFixed(1)} days` : hours >= 1 ? `${hours.toFixed(1)} hours` : `${Math.round(hours * 60)} ${Math.round(hours * 60) === 1 ? "minute" : "minutes"}`;
+  const more = playlists.find((p) => p.id === playlist())?.others;
+  const others = more ? ` (${more.toLocaleString()} ${more === 1 ? "entry isn’t" : "entries aren’t"} in your music library)` : "";
   const many = songs() ? "" : `${r.albums.length.toLocaleString()} ${r.albums.length === 1 ? "album" : "albums"}, `;
-  $("summary").textContent = r.tracks ? `${many}${r.tracks.toLocaleString()} ${r.tracks === 1 ? "track" : "tracks"}, ${length}` : "";
+  $("summary").textContent = r.tracks ? `${many}${r.tracks.toLocaleString()} ${r.tracks === 1 ? "track" : "tracks"}, ${length}${others}` : "";
   drawEmpty();
 }
 
@@ -493,14 +537,14 @@ function drawEmpty() {
   const filtered = $("search").value || narrowing().some((p) => p.selected.size);
   $("empty").hidden = total > 0;
   // Until the first load is done there is nothing to use, so show it clearly.
-  const loading = !total && !filtered && !["signed_out", "failed", "up_to_date"].includes(status.phase);
+  const loading = !total && !filtered && !playlist() && !["signed_out", "failed", "up_to_date"].includes(status.phase);
   document.documentElement.classList.toggle("busy", loading);
   $("loading").hidden = !loading;
   showProgress($("loading"));
   const saving = status.total && status.done >= status.total;
   $("loading-count").textContent = !loading || !status.total ? "" : saving ? "Almost done…"
     : `${status.done.toLocaleString()} of ${status.total.toLocaleString()} tracks`;
-  $("empty-text").textContent = filtered ? "No tracks match." : status.phase === "signed_out" ? "Sign in to load your library."
+  $("empty-text").textContent = filtered ? "No tracks match." : playlist() ? "This playlist is empty." : status.phase === "signed_out" ? "Sign in to load your library."
     : status.phase === "failed" ? "Your library hasn’t been loaded yet." : status.phase === "up_to_date" ? "Your library is empty."
     : status.phase === "connecting" ? "Connecting to Jellyfin…" : "Loading your library…";
 }
@@ -600,13 +644,14 @@ const pictures = new Map();
 const waiting = new Set();
 let asking;
 
-/** The cover of a track's album, if it has one, to be shown `size` pixels large. */
-function picture(t, size) {
+/** The cover of a track's album, if it has one, to be shown `size` pixels large.
+ *  An image can be in one place only, so a second one is another `copy`. */
+function picture(t, size, copy = 0) {
   if (!t?.album) return undefined;
-  const pixels = Math.ceil((size * devicePixelRatio) / 100) * 100, key = `${t.id}/${pixels}?${t.etag ?? ""}`;
+  const pixels = Math.ceil((size * devicePixelRatio) / 100) * 100, address = `${t.id}/${pixels}?${t.etag ?? ""}`, key = `${address}#${copy}`;
   let p = pictures.get(key);
   if (!p) {
-    p = { address: `${convertFileSrc("", "art")}${key}`, image: document.createElement("img") };
+    p = { address: `${convertFileSrc("", "art")}${address}`, image: document.createElement("img") };
     p.image.alt = "";
     p.image.draggable = false;
     p.image.onerror = () => { p.failed = true; p.image.replaceWith(noCover()); };
@@ -629,9 +674,12 @@ function askSoon(list) {
 }
 
 function drawCovers(groups) {
+  const copies = new Map();
   const wanted = groups.map((g) => {
     const t = track(g.start);
-    return { g, t, p: picture(t, view.art - 12) };
+    const copy = copies.get(t?.id) ?? 0;
+    copies.set(t?.id, copy + 1);
+    return { g, t, p: picture(t, view.art - 12, copy) };
   });
   coverLayer.replaceChildren(...wanted.map(({ g, t, p }) => {
     const album = document.createElement("div"), box = document.createElement("div");
@@ -773,7 +821,7 @@ $("view-button").addEventListener("click", () => {
     }))]),
     null, { label: "Sidebar", checked: view.sidebar, run() { view.sidebar = !view.sidebar; save(); sizeSidebar(); } },
     { label: "Composer dates", checked: view.dates, run() { view.dates = !view.dates; save(); panes.forEach((p) => p.list.render()); tracks.render(); } },
-    { label: "Album artwork", checked: view.artwork, run: toggleArtwork },
+    { label: "Album artwork", checked: artwork(), run: toggleArtwork },
     null, { heading: "Volume levelling (from the next track)" },
     ...Object.entries(levellings).map(([l, text]) => ({
       label: text, checked: view.levelling === l, run() { view.levelling = l; save(); control({ levelling: l }); },
@@ -856,14 +904,13 @@ form.addEventListener("submit", async (e) => {
 
 // ---- start
 
-drawColumns();
 arrange();
 await listen("status", (e) => {
   const first = e.payload.phase === "signed_out" && status.phase !== "signed_out" && !total && !e.payload.message;
   showStatus(e.payload);
   if (first) openSignIn();
 });
-await listen("library-changed", () => refresh());
+await listen("library-changed", () => loadPlaylists().then(() => refresh()));
 await listen("player", (e) => showPlaying(e.payload));
 control({ volume: view.volume });
 control({ levelling: view.levelling });
@@ -874,6 +921,7 @@ try {
   total = s.tracks;
   showStatus(s.status);
   if (s.status.phase === "signed_out" && !s.tracks) openSignIn();
+  await loadPlaylists();
   await refresh();
 } catch (e) {
   fail(e);

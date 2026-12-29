@@ -118,6 +118,26 @@ impl Track {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct Playlist {
+    pub id: String,
+    pub name: Option<String>,
+    pub etag: Option<String>,
+    pub date_last_saved: Option<String>,
+    pub child_count: Option<i64>,
+}
+
+/// An entry of a playlist. A track can be in a playlist more than once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PlaylistItem {
+    pub id: String,
+    /// Such as "Audio" or "MusicVideo".
+    #[serde(rename = "Type")]
+    pub kind: Option<String>,
+}
+
 pub struct Session {
     agent: ureq::Agent,
     base: String,
@@ -347,6 +367,35 @@ impl Session {
             out.extend(page.items);
         }
         Ok(out)
+    }
+
+    /// The playlists that the user can see.
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let page: Page<Playlist> = self.get(
+            "/Items",
+            &[
+                ("userId", self.user_id()),
+                ("includeItemTypes", "Playlist"),
+                ("recursive", "true"),
+                ("sortBy", "SortName"),
+                ("fields", "Etag,DateLastSaved,ChildCount"),
+                ("enableImages", "false"),
+            ],
+        )?;
+        Ok(page.items)
+    }
+
+    /// What is in a playlist, in order. Nothing if it is gone or not for this user.
+    pub fn playlist_items(&self, id: &str) -> Result<Option<Vec<PlaylistItem>>> {
+        let page: Result<Page<PlaylistItem>> = self.get(
+            &format!("/Playlists/{id}/Items"),
+            &[("userId", self.user_id()), ("enableImages", "false"), ("enableUserData", "false")],
+        );
+        let page = match page {
+            Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(400 | 403 | 404))) => return Ok(None),
+            p => p?,
+        };
+        Ok(Some(page.items))
     }
 
     /// Fetches every track with all fields; see [`Self::fetch`].

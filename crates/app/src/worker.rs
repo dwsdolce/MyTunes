@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use mytunes_jellyfin::{ClientInfo, Login, Session, is_unauthorized, is_unreachable};
-use mytunes_library::{Cache, LiveServer, StillChanging, SyncKind, SyncStats, check, check_if_count_differs, sync};
+use mytunes_library::{Cache, LiveServer, StillChanging, SyncKind, SyncStats, check, check_if_count_differs, sync, sync_playlists};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -182,6 +182,7 @@ impl Worker {
             let (app, status) = (&self.app, &self.status);
             move |done, total| show(app, status, Status { phase, done, total, ..Default::default() })
         };
+        let before = self.last_check;
         let (kind, stats) = sync(live, &mut self.cache, &report(Phase::Syncing))?;
         announce(&self.app, &stats);
         if kind != SyncKind::Changes {
@@ -196,6 +197,10 @@ impl Worker {
         {
             announce(&self.app, &stats);
             self.last_check = Some(Instant::now());
+        }
+        // Those that look unchanged are read again whenever all tracks are checked.
+        if sync_playlists(live, &mut self.cache, self.last_check > before)? {
+            let _ = self.app.emit("library-changed", ());
         }
         self.show(Phase::UpToDate, "");
         Ok(())

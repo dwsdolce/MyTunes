@@ -51,7 +51,7 @@ fn main() -> anyhow::Result<()> {
     timed("album pane, genres + composers", || cache.pane(&f, 2).unwrap());
     let t = timed("tracks, genres + composers", || cache.tracks(&f, SortBy::Album, false).unwrap());
     println!("{} tracks", t.len());
-    let s = Filter { search: "bream dowland".into(), panes: f.panes.iter().map(|(p, _)| (*p, vec![])).collect() };
+    let s = Filter { search: "bream dowland".into(), panes: f.panes.iter().map(|(p, _)| (*p, vec![])).collect(), ..Default::default() };
     timed("search: composer pane", || cache.pane(&s, 1).unwrap());
     println!("{} tracks", timed("search: tracks", || cache.tracks(&s, SortBy::Name, false).unwrap()).len());
 

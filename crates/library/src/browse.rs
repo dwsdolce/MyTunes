@@ -50,6 +50,8 @@ pub enum SortBy {
     TrackNo,
     Plays,
     DateAdded,
+    /// The order of a playlist.
+    Position,
 }
 
 impl SortBy {
@@ -67,6 +69,7 @@ impl SortBy {
             SortBy::TrackNo => "track_no",
             SortBy::Plays => "plays",
             SortBy::DateAdded => "date_added",
+            SortBy::Position => "e.position",
         }
     }
 }
@@ -77,6 +80,8 @@ pub struct Filter {
     pub panes: Vec<(Field, Vec<i64>)>,
     /// Every word must occur in the title, artist, composer or album.
     pub search: String,
+    /// The id of a playlist, to list only what is in it.
+    pub playlist: Option<String>,
 }
 
 impl Filter {
@@ -89,11 +94,16 @@ impl Filter {
                 *field as i64
             );
         }
-        let words: Vec<String> = text::words(&self.search).split_whitespace().map(String::from).collect();
-        for _ in &words {
-            sql += " AND instr(t.search, ?) > 0";
+        let mut values = Vec::new();
+        if let Some(p) = &self.playlist {
+            sql += " AND t.id IN (SELECT track FROM playlist_entry WHERE playlist = ?)";
+            values.push(p.clone());
         }
-        (sql, words)
+        for word in text::words(&self.search).split_whitespace() {
+            sql += " AND instr(t.search, ?) > 0";
+            values.push(word.into());
+        }
+        (sql, values)
     }
 }
 
@@ -172,15 +182,25 @@ impl Cache {
     /// The tracks matching all panes and the search text. Equal tracks stay in album order, whichever way the list
     /// is sorted.
     fn matching(&self, filter: &Filter, sort: SortBy, descending: bool) -> Result<Matching> {
-        let (cond, words) = filter.conditions(&filter.panes);
+        let (cond, mut values) = filter.conditions(&filter.panes);
+        // Without a playlist, there is no order of one.
+        let sort = if filter.playlist.is_none() && sort == SortBy::Position { SortBy::Album } else { sort };
         let (col, dir) = (sort.column(), if descending { "DESC" } else { "ASC" });
+        // A track that is in the playlist twice is listed twice.
+        let (join, last) = match &filter.playlist {
+            Some(p) => {
+                values.insert(0, p.clone());
+                ("JOIN playlist_entry e ON e.track = t.id AND e.playlist = ?", ", e.position")
+            }
+            None => ("", ""),
+        };
         let sql = format!(
-            "SELECT t.rowid, coalesce(duration_ms, 0), album_sort || char(9) || album_artist_sort FROM track t WHERE {cond}
+            "SELECT t.rowid, coalesce(duration_ms, 0), album_sort || char(9) || album_artist_sort FROM track t {join} WHERE {cond}
              ORDER BY {col} IS NULL OR {col} = '', {col} {dir},
-               album_sort, album_artist_sort, album_id, disc, track_no, name_sort, id"
+               album_sort, album_artist_sort, album_id, disc, track_no, name_sort, id{last}"
         );
         let mut q = self.db.prepare_cached(&sql)?;
-        let mut rows = q.query(params_from_iter(words))?;
+        let mut rows = q.query(params_from_iter(values))?;
         let (mut out, mut album) = (Matching::default(), None);
         while let Some(r) = rows.next()? {
             let here: String = r.get(2)?;

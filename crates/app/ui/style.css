@@ -65,6 +65,8 @@ input[type="range"] { accent-color: var(--select); padding: 0; height: 14px; }
 #body { flex: 1; min-height: 0; display: flex; }
 #sidebar { flex: none; overflow: hidden auto; padding: 8px 6px; background: var(--chrome); }
 #sidebar h2 { margin: 2px 8px 5px; color: var(--dim); font-size: 11.5px; font-weight: 600; }
+#sidebar h2 + div, #sidebar span { overflow: hidden; text-overflow: ellipsis; }
+#playlists-title { margin-top: 14px !important; }
 #sidebar button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px 8px; border: 0; background: none; text-align: left; white-space: nowrap; }
 #sidebar button:hover { background: var(--stripe); }
 #sidebar button[aria-current] { background: var(--select-idle); font-weight: 600; }

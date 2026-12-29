@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, ensure};
-use mytunes_jellyfin::{Session, TRACK_FIELDS, Track};
+use mytunes_jellyfin::{Playlist, PlaylistItem, Session, TRACK_FIELDS, Track};
 
 use crate::cache::{Cache, SyncStats};
 
@@ -37,6 +37,9 @@ pub trait Server {
     fn by_id(&self, ids: &[String]) -> Result<Vec<Track>>;
     /// The number of tracks, or of those saved since a date.
     fn count(&self, since: Option<&str>) -> Result<usize>;
+    fn playlists(&self) -> Result<Vec<Playlist>>;
+    /// What is in a playlist, or nothing if it is gone.
+    fn playlist_items(&self, id: &str) -> Result<Option<Vec<PlaylistItem>>>;
 }
 
 pub struct LiveServer {
@@ -70,6 +73,14 @@ impl Server for LiveServer {
 
     fn count(&self, since: Option<&str>) -> Result<usize> {
         self.views.iter().map(|v| self.session.track_count(v, since)).sum()
+    }
+
+    fn playlists(&self) -> Result<Vec<Playlist>> {
+        self.session.playlists()
+    }
+
+    fn playlist_items(&self, id: &str) -> Result<Option<Vec<PlaylistItem>>> {
+        self.session.playlist_items(id)
     }
 }
 
@@ -265,6 +276,12 @@ mod tests {
         fn count(&self, since: Option<&str>) -> Result<usize> {
             let since: i64 = since.map_or(0, |s| s.parse().unwrap());
             Ok(self.tracks.borrow().iter().filter(|(at, _)| *at >= since).count() + self.phantom.get())
+        }
+        fn playlists(&self) -> Result<Vec<Playlist>> {
+            Ok(Vec::new())
+        }
+        fn playlist_items(&self, _: &str) -> Result<Option<Vec<PlaylistItem>>> {
+            Ok(None)
         }
     }
 
