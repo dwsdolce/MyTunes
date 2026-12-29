@@ -7,10 +7,29 @@
 # A debug build, for working on the code; packaging/build_mac makes the
 # optimised one. It shares its settings and library with an installed MyTunes.
 # Set MYTUNES_DATA_DIR to an empty folder to keep them apart.
+#
+# If there is a signing identity (see build_mac), the program is signed as the
+# installed MyTunes is. Otherwise every build is a new program to macOS, which
+# asks again whether it may read the saved sign-in from the keychain.
 
 cd "$(dirname "$0")/.." || exit 1
 if ! command -v cargo >/dev/null 2>&1; then
     echo "cargo is not on PATH. Run packaging/setup first."
     exit 1
 fi
-exec cargo run -p mytunes -- "$@"
+
+MACSIGN_ENV="${MACSIGN_ENV:-$HOME/.config/macsign.env}"
+# shellcheck disable=SC1090
+[ -f "$MACSIGN_ENV" ] && . "$MACSIGN_ENV"
+identity="${APPLE_SIGNING_IDENTITY:-$CODESIGN_IDENTITY}"
+if [ -z "$identity" ]; then
+    exec cargo run -p mytunes -- "$@"
+fi
+
+cargo build -p mytunes || exit 1
+program="${CARGO_TARGET_DIR:-target}/debug/mytunes"
+# Not hardened, so that debuggers work. No timestamp, so that it works offline.
+if ! codesign --force --sign "$identity" --identifier app.mytunes.player --timestamp=none "$program"; then
+    echo "Signing failed, so macOS may ask about the keychain. Starting anyway."
+fi
+exec "$program" "$@"
