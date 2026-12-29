@@ -25,3 +25,6 @@ target/
 # Private: server address and paths, and details of the music library
 /HANDOFF.md
 /probe-output/
+
+# Folder view settings that Finder saves on a Mac
+.DS_Store
