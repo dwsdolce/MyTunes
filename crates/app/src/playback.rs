@@ -13,6 +13,8 @@ use mytunes_player::{Player, Source, State};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
+use crate::queue::Store;
+
 /// The connection to use for streaming; set by the worker.
 pub type Connection = Arc<Mutex<Option<Arc<Session>>>>;
 
@@ -20,6 +22,8 @@ pub type Connection = Arc<Mutex<Option<Arc<Session>>>>;
 /// album doesn't change its play counts.
 const COUNT_AFTER: f64 = 10.0;
 const REPORT_EVERY: Duration = Duration::from_secs(10);
+/// Changes to the queue often come several at a time.
+const SAVE_AFTER: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,13 +42,15 @@ pub struct NowPlaying {
 }
 
 pub struct Playback {
-    player: Player,
+    player: Arc<Player>,
+    store: Arc<Store>,
+    changed: Sender<()>,
     levelling: Arc<AtomicU8>,
     reporter: Option<JoinHandle<()>>,
 }
 
 impl Playback {
-    pub fn new(app: AppHandle, cache: Cache, connection: Connection) -> Result<Self> {
+    pub fn new(app: AppHandle, cache: Cache, connection: Connection, store: Arc<Store>) -> Result<Self> {
         let cache = Arc::new(Mutex::new(cache));
         let levelling = Arc::new(AtomicU8::new(Levelling::Album as u8));
 
@@ -64,12 +70,20 @@ impl Playback {
             })
         });
 
-        let (reports, reporter) = spawn_reporter(connection);
+        let (changed, changes) = channel::<()>();
+        let (played, window, history) = (changed.clone(), app.clone(), store.clone());
+        let (reports, reporter) = spawn_reporter(connection, move |id| {
+            history.played(id);
+            let _ = window.emit("history", ());
+            let _ = played.send(());
+        });
+        let started = changed.clone();
         let details: Mutex<Option<TrackRow>> = Default::default();
         let listener = Box::new(move |state: &State| {
             let mut details = details.lock().unwrap();
             if details.as_ref().map(|d| &d.id) != state.track.as_ref() {
                 *details = state.track.as_ref().and_then(|id| cache.lock().unwrap().track(id).ok().flatten());
+                let _ = started.send(());
             }
             let _ = app.emit("player", NowPlaying { state: state.clone(), details: details.clone() });
             let _ = reports.send(state.clone());
@@ -77,7 +91,30 @@ impl Playback {
         // Lets tests run without making a sound.
         let output = std::env::var("MYTUNES_AUDIO_OUTPUT").ok();
         let extra: Vec<(&str, &str)> = output.as_deref().map(|o| ("ao", o)).into_iter().collect();
-        Ok(Self { player: Player::new(resolve, listener, &extra)?, levelling, reporter: Some(reporter) })
+        let player = Arc::new(Player::new(resolve, listener, &extra)?);
+        let (weak, saved) = (Arc::downgrade(&player), store.clone());
+        std::thread::spawn(move || {
+            while changes.recv().is_ok() {
+                std::thread::sleep(SAVE_AFTER);
+                while changes.try_recv().is_ok() {}
+                let Some(now) = weak.upgrade().map(|p| p.saved()) else { return };
+                let _ = saved.save(now);
+            }
+        });
+        Ok(Self { player, store, changed, levelling, reporter: Some(reporter) })
+    }
+
+    /// Saves Up Next and History in a moment.
+    pub fn save_soon(&self) {
+        let _ = self.changed.send(());
+    }
+
+    /// Stops, and forgets Up Next and History.
+    pub fn forget(&self) -> Result<()> {
+        self.player.stop()?;
+        self.player.clear_next();
+        self.store.clear_history();
+        self.store.save(self.player.saved())
     }
 
     pub fn player(&self) -> &Player {
@@ -92,6 +129,7 @@ impl Playback {
     /// Stops, and waits a moment for the last report to reach the server.
     pub fn finish(mut self) {
         let reporter = self.reporter.take();
+        let _ = self.store.save(self.player.saved());
         drop(self.player);
         let end = Instant::now() + Duration::from_secs(2);
         while reporter.as_ref().is_some_and(|r| !r.is_finished()) && Instant::now() < end {
@@ -138,7 +176,8 @@ impl History {
 }
 
 /// Reports from its own thread, so a slow server can't disturb the player.
-fn spawn_reporter(connection: Connection) -> (Sender<State>, JoinHandle<()>) {
+/// `played` is called for each track that counts as played.
+fn spawn_reporter(connection: Connection, played: impl Fn(&str) + Send + 'static) -> (Sender<State>, JoinHandle<()>) {
     let (tx, rx) = channel::<State>();
     let thread = std::thread::spawn(move || {
         let mut history = History::default();
@@ -146,6 +185,9 @@ fn spawn_reporter(connection: Connection) -> (Sender<State>, JoinHandle<()>) {
         // Play history is a nicety: if a report fails, playback goes on.
         let send = |reports: Vec<PlayReport>| {
             for r in reports {
+                if let PlayReport::Started { id, .. } = &r {
+                    played(id);
+                }
                 if let Some(live) = connection.lock().unwrap().clone() {
                     let _ = live.report(&r);
                 }

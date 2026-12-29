@@ -3,6 +3,7 @@
 mod about;
 mod artwork;
 mod playback;
+mod queue;
 mod settings;
 mod worker;
 
@@ -27,6 +28,7 @@ struct App {
     worker: Mutex<Sender<Message>>,
     status: SharedStatus,
     settings_file: PathBuf,
+    store: Arc<queue::Store>,
     connection: playback::Connection,
     /// Why there is no playback, if libmpv can't be used.
     playback: Mutex<Result<Playback, String>>,
@@ -138,7 +140,7 @@ fn sign_in(app: State<App>, server: String, alternate: String, user: String, pas
 #[tauri::command(async)]
 fn sign_out(app: State<App>) -> Reply<()> {
     if let Ok(p) = &*app.playback.lock().unwrap() {
-        p.player().stop().map_err(text)?;
+        p.forget().map_err(text)?;
     }
     ask(&app, |reply| Message::SignOut { reply })
 }
@@ -160,7 +162,11 @@ fn play(app: State<App>, version: u64, index: usize, start: usize, count: usize)
     };
     let (ids, at) = app.cache.lock().unwrap().ids(&rows, index.checked_sub(start).ok_or("no such row")?).map_err(text)?;
     let at = at.ok_or("this track is no longer in the library")?;
-    with_playback(&app, |p| p.player().play(ids, at))
+    with_playback(&app, |p| {
+        let result = p.player().play(ids, at);
+        p.save_soon();
+        result
+    })
 }
 
 #[derive(Deserialize)]
@@ -210,12 +216,17 @@ fn main() {
                 about::update_mac_menu(app.handle())?;
             }
             let connection = playback::Connection::default();
-            let playback = Playback::new(app.handle().clone(), Cache::open(&db)?, connection.clone());
+            let (store, next, added) = queue::Store::load(&dir.join("queue.json"));
+            let store = Arc::new(store);
+            let playback = Playback::new(app.handle().clone(), Cache::open(&db)?, connection.clone(), store.clone());
+            if let Ok(p) = &playback {
+                p.player().restore(next, added);
+            }
             let playback = Mutex::new(playback.map_err(|e| format!("Playback isn’t available: {e:#}")));
             let (tx, rx) = channel();
             let status = Arc::new(Mutex::new(Status::default()));
             worker::spawn(app.handle().clone(), rx, writer, settings_file.clone(), status.clone(), connection.clone());
-            app.manage(App { cache, list: Default::default(), worker: Mutex::new(tx), status, settings_file, connection, playback });
+            app.manage(App { cache, list: Default::default(), worker: Mutex::new(tx), status, settings_file, store, connection, playback });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -226,7 +237,28 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("art", |ctx, request, responder| {
             artwork::answer(ctx.app_handle().clone(), request.uri().path().to_string(), responder);
         })
-        .invoke_handler(tauri::generate_handler![about::about, about::open_project, start, browse, playlists, rows, rows_at, sign_in, sign_out, play, control])
+        .invoke_handler(tauri::generate_handler![
+            about::about,
+            about::open_project,
+            start,
+            browse,
+            playlists,
+            rows,
+            rows_at,
+            sign_in,
+            sign_out,
+            play,
+            control,
+            queue::queue_rows,
+            queue::queue_playlist,
+            queue::queue_tracks,
+            queue::up_next,
+            queue::up_next_rows,
+            queue::history,
+            queue::edit_queue,
+            queue::play_queue,
+            queue::tidy_queue,
+        ])
         .build(tauri::generate_context!())
         .expect("cannot start MyTunes")
         .run(|handle, event| {

@@ -29,7 +29,7 @@ input { user-select: text; padding: 4px 8px; border: 1px solid var(--line); bord
 #summary { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* In a narrow window the search box gives way first, so that the slider can be used. */
 #search { flex: 0 1000 210px; min-width: 90px; }
-#view-button, #transport { flex: none; }
+#view-button, #transport, #queue-button { flex: none; }
 #toolbar { height: 72px; }
 #transport { display: flex; align-items: center; gap: 4px; }
 #transport button { width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: none; }
@@ -157,6 +157,30 @@ input[type="range"] { accent-color: var(--select); padding: 0; height: 14px; }
 progress { height: 8px; accent-color: var(--select); }
 /* The first load: nothing to use yet, but the window still responds. */
 .busy, .busy * { cursor: progress !important; }
+
+#queue-button { width: 34px; height: 28px; padding: 0; }
+#queue-button svg { width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; vertical-align: middle; }
+#queue-button[aria-expanded="true"] { background: var(--select-idle); }
+#queue { position: fixed; z-index: 5; display: flex; flex-direction: column; width: 390px; height: min(660px, calc(100vh - 104px)); padding: 12px 0 0; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 8px 32px #0005; }
+#queue::before { content: ""; position: absolute; top: -7px; left: calc(var(--arrow) - 6px); width: 12px; height: 12px; background: var(--bg); border: solid var(--line); border-width: 1px 0 0 1px; transform: rotate(45deg); }
+#queue-tabs { display: flex; margin: 0 12px 10px; }
+#queue-tabs button { flex: 1; }
+#queue-tabs button:first-child { border-radius: 5px 0 0 5px; }
+#queue-tabs button:last-child { border-radius: 0 5px 5px 0; border-left: 0; }
+#queue-tabs button[aria-selected="true"] { background: var(--select-idle); font-weight: 600; }
+#queue-list { --row: 46px; border-top: 1px solid var(--line); overflow: hidden auto; }
+#queue-list.moving { cursor: grabbing; }
+.queued { right: 0; display: flex; align-items: center; gap: 10px; padding: 0 12px; line-height: 1.35; }
+.queued .words { flex: 1; min-width: 0; }
+.queued .words div { overflow: hidden; text-overflow: ellipsis; }
+#queue-list:focus .selected .by { color: inherit; }
+.queued .long { font-variant-numeric: tabular-nums; }
+.thumb { flex: none; display: grid; place-items: center; width: 36px; height: 36px; }
+.thumb img { display: block; max-width: 36px; max-height: 36px; border-radius: 3px; }
+.thumb .no-cover { width: 36px; height: 36px; font-size: 16px; }
+.drop-line { position: absolute; left: 0; right: 0; height: 3px; background: var(--select); pointer-events: none; }
+#queue-empty { position: absolute; inset: 45% 30px auto; margin: 0; color: var(--dim); text-align: center; pointer-events: none; }
+#queue-foot { display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; border-top: 1px solid var(--line); color: var(--dim); }
 
 #menu { position: fixed; max-height: calc(100vh - 8px); overflow-y: auto; z-index: 10; min-width: 190px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 6px 24px #0004; }
 #menu button { display: block; width: 100%; padding: 4px 10px 4px 26px; border: 0; border-radius: 4px; background: none; text-align: left; position: relative; }

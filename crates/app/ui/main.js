@@ -1,5 +1,6 @@
 import { List, ROW } from "./list.js";
 import { Albums } from "./albums.js";
+import { QueuePanel } from "./queue.js";
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -231,11 +232,23 @@ const tracks = new List($("track-list"), {
       for (let n = Math.min(i, from); n <= Math.max(i, from); n++) picked.add(n);
     }
   },
+  selected: (i) => picked.has(i),
   open: (i) => play(i),
   beside: drawCovers,
+  menu(x, y) {
+    const rows = [...picked].sort((a, b) => a - b);
+    openMenu(trackItems(rows, () => play(tracks.cursor)), x, y);
+  },
 });
 $("track-list").append(coverLayer);
 $("track-list").addEventListener("scroll", () => ($("columns").scrollLeft = $("track-list").scrollLeft));
+
+/** The menu for some rows of the current list. */
+const trackItems = (rows, run) => [
+  { label: "Play", run }, null,
+  { label: "Play Next", run: () => queueRows(rows, true) }, { label: "Add to Up Next", run: () => queueRows(rows, false) },
+];
+const queueRows = (rows, first) => invoke("queue_rows", { version, rows, first }).then((done) => done && queue.added(), fail);
 
 function drawColumns() {
   const bar = document.createElement("div"), [sort, descending] = sorting();
@@ -411,14 +424,16 @@ function drag(element, e, move, done) {
 // ---- albums, artists and genres
 
 const albumList = new Albums($("album-list"), {
-  track, play, time,
-  cover(t, size) {
-    const p = picture(t, size);
-    askSoon([p]);
-    return p && !p.failed ? p.image : noCover();
-  },
+  track, play, time, cover,
+  menu: (start, count, run, x, y) => openMenu(trackItems(Array.from({ length: count }, (_, n) => start + n), run), x, y),
   isPlaying: (t) => t.id === playing.track,
 });
+/** A picture of the album of a track; see `picture`. */
+function cover(t, size, copy) {
+  const p = picture(t, size, copy);
+  askSoon([p]);
+  return p && !p.failed ? p.image : noCover();
+}
 const scrolled = {}; // how far each view was scrolled
 
 /** Switches to another view. */
@@ -590,7 +605,7 @@ function playFailed(e) {
   $("artist").textContent = String(e);
 }
 
-let seeking = false;
+let seeking = false, queue;
 function showPlaying(p) {
   const changed = p.track !== playing.track;
   playing = p;
@@ -611,6 +626,7 @@ function showPlaying(p) {
     albumList.schedule();
     showCover(t);
   }
+  queue?.playerChanged(p.queue);
 }
 
 // ---- artwork
@@ -734,10 +750,14 @@ function showTimes(position) {
   $("seek").ariaValueText = known ? `${time(position * 1000)} of ${time(playing.duration * 1000)}` : "";
 }
 
-/** Pauses or resumes, or starts the selected track if nothing is playing. */
-function playPause() {
-  if (playing.track) control(playing.paused ? "resume" : "pause");
-  else if (!songs()) albumList.playSelected();
+/** Pauses or resumes. If nothing is playing, goes on with Up Next, or else
+ *  starts the selected track. */
+async function playPause() {
+  if (playing.track) return control(playing.paused ? "resume" : "pause");
+  try {
+    if (await invoke("play_queue")) return;
+  } catch (e) { return playFailed(e); }
+  if (!songs()) albumList.playSelected();
   else if (total) tracks.open(picked.size ? Math.min(...picked) : 0);
 }
 $("play").addEventListener("click", playPause);
@@ -757,12 +777,15 @@ addEventListener("keydown", (e) => {
 });
 showPlaying(playing);
 
+queue = new QueuePanel({ cover, time, drag, fail, menu: openMenu });
+
 const levellings = { album: "By album", track: "By track", off: "Off" };
 
 // ---- menus
 
+let menuBack;
 function openMenu(items, x, y) {
-  const back = document.activeElement;
+  const back = (menuBack = document.activeElement);
   $("menu").replaceChildren(...items.map((item) => {
     if (!item) return document.createElement("hr");
     if (item.heading) {
@@ -789,7 +812,7 @@ addEventListener("pointerdown", (e) => { if (!$("menu").contains(e.target)) clos
 addEventListener("blur", closeMenu);
 $("menu").addEventListener("keydown", (e) => {
   const b = [...$("menu").querySelectorAll("button")], i = b.indexOf(document.activeElement);
-  if (e.key === "Escape") closeMenu();
+  if (e.key === "Escape") { closeMenu(); menuBack?.focus(); }
   else if (e.key === "ArrowDown") b[(i + 1) % b.length].focus();
   else if (e.key === "ArrowUp") b[(i + b.length - 1) % b.length].focus();
   else return;
@@ -872,6 +895,12 @@ $("side-grip").addEventListener("keydown", (e) => {
   if (step) { e.preventDefault(); sizeSidebar(view.side + step); save(); }
 });
 $("sidebar").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) show(b.dataset.view); });
+$("playlists").addEventListener("contextmenu", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const add = (first) => invoke("queue_playlist", { playlist: b.dataset.view.slice(LIST.length), first }).then(() => queue.added(), fail);
+  openMenu([{ label: "Play Next", run: () => add(true) }, { label: "Add to Up Next", run: () => add(false) }], e.clientX, e.clientY);
+});
 $("sidebar").addEventListener("keydown", (e) => {
   const step = { ArrowUp: -1, ArrowDown: 1 }[e.key], all = [...$("sidebar").querySelectorAll("button")];
   if (step) { e.preventDefault(); all[all.indexOf(document.activeElement) + step]?.focus(); }
@@ -924,7 +953,11 @@ await listen("status", (e) => {
   showStatus(e.payload);
   if (first) openSignIn();
 });
-await listen("library-changed", () => loadPlaylists().then(() => refresh()));
+await listen("library-changed", () => {
+  loadPlaylists().then(() => refresh());
+  invoke("tidy_queue").catch(() => {}).then(() => queue.libraryChanged());
+});
+await listen("history", () => queue.historyChanged());
 await listen("player", (e) => showPlaying(e.payload));
 control({ volume: view.volume });
 control({ levelling: view.levelling });

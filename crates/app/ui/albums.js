@@ -24,9 +24,10 @@ const element = (tag, className, text) => {
 export class Albums {
   /** `track(i)` gives a row, or nothing until it is there; `cover(track, size)`
    *  gives a picture; `play(i, start, count)` plays from a row, within a part of
-   *  the list; `isPlaying(track)`; `time(ms)`. */
-  constructor(box, { track, cover, play, isPlaying, time }) {
-    Object.assign(this, { box, track, cover, play, isPlaying, time });
+   *  the list; `isPlaying(track)`; `time(ms)`; `menu(start, count, play, x, y)`
+   *  opens the menu for some rows. */
+  constructor(box, { track, cover, play, isPlaying, time, menu }) {
+    Object.assign(this, { box, track, cover, play, isPlaying, time, menu });
     this.space = element("div", "space");
     this.layer = element("div");
     box.append(this.space, this.layer);
@@ -39,6 +40,7 @@ export class Albums {
       const row = e.target.closest(".line");
       if (row) this.#playRow(Number(row.dataset.row));
     });
+    box.addEventListener("contextmenu", (e) => this.#context(e));
     box.addEventListener("keydown", (e) => this.#key(e));
     this.typed = "";
   }
@@ -174,6 +176,7 @@ export class Albums {
   /** The open album, below its row. */
   #opened() {
     const a = this.albums[this.open], e = element("div", "panel");
+    e.dataset.album = this.open;
     e.style.cssText = `top:${this.#panelTop()}px;height:${this.panel - 8}px;--arrow:${PAD + ((this.open % this.columns) + 0.5) * ((this.width - 2 * PAD) / this.columns)}px`;
     e.append(this.#head(this.open, true), this.#tracks(a));
     return e;
@@ -181,6 +184,7 @@ export class Albums {
 
   #block(n) {
     const a = this.albums[n], e = element("div", "block");
+    e.dataset.album = n;
     e.style.cssText = `top:${a.top}px;height:${a.height}px`;
     const picture = element("div", "picture"), rest = element("div", "rest");
     picture.append(this.cover(a.first, COVER));
@@ -278,11 +282,32 @@ export class Albums {
     else if (cell) this.toggle(Number(cell.dataset.album));
   }
 
+  /** The menu for a track, or for an album if its cover or title is clicked. */
+  #context(e) {
+    const row = e.target.closest(".line"), album = e.target.closest(".cell-album, .picture, .album-head")?.closest("[data-album]");
+    if (row) {
+      const i = Number(row.dataset.row);
+      this.#pick(i);
+      this.menu(i, 1, () => this.#playRow(i), e.clientX, e.clientY);
+    } else if (album) {
+      const { start, count } = this.albums[album.dataset.album];
+      this.menu(start, count, () => this.#playRow(start), e.clientX, e.clientY);
+    }
+  }
+
+  /** Opens the menu with the keyboard. */
+  #contextKey() {
+    const e = this.layer.querySelector(this.picked >= 0 ? ".line.selected" : ".cell-album.cursor"), box = e?.getBoundingClientRect();
+    if (box) this.#context({ target: e, clientX: box.left + 40, clientY: Math.min(box.bottom, innerHeight - 90) });
+  }
+
   #key(e) {
     if (e.target !== this.box || !this.albums.length) return;
     const { key } = e, inTracks = !this.grid || this.picked >= 0;
     const page = Math.max(1, Math.floor(this.box.clientHeight / (inTracks ? ROW : this.cell)) - (inTracks ? 2 : 0));
-    if (key === "Enter") {
+    if (key === "ContextMenu" || (key === "F10" && e.shiftKey)) {
+      this.#contextKey();
+    } else if (key === "Enter") {
       if (inTracks) this.playSelected();
       else this.toggle(this.cursor);
     } else if (key === "Escape" && this.grid && (this.picked >= 0 || this.open >= 0)) {

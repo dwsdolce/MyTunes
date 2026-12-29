@@ -4,8 +4,9 @@
 //! the next one early, so that playback runs on without a pause.
 
 mod mpv;
+mod queue;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -14,6 +15,8 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use mpv::{End, Event, Mpv};
+pub use queue::Item;
+use queue::Queue;
 
 /// Give up after this many tracks in a row that can't be played.
 const MAX_FAILURES: usize = 3;
@@ -33,12 +36,15 @@ pub struct Source {
 pub struct State {
     /// The current track, if any.
     pub track: Option<String>,
+    /// How many tracks come before it.
     pub index: usize,
     pub count: usize,
     pub paused: bool,
     pub position: f64,
     pub duration: f64,
     pub error: Option<String>,
+    /// Differs once the queue has changed.
+    pub queue: u64,
 }
 
 /// Something changed. The position alone is reported about four times a second.
@@ -47,19 +53,25 @@ pub type Listener = Box<dyn Fn(&State) + Send>;
 pub type Resolver = Box<dyn Fn(&str) -> Result<Source> + Send + Sync>;
 
 #[derive(Default)]
-struct Queue {
-    tracks: Vec<String>,
-    /// Which queue positions mpv's playlist entries stand for.
-    entries: HashMap<i64, usize>,
+struct Inner {
+    queue: Queue,
+    /// Which places in the queue mpv's playlist entries stand for.
+    entries: HashMap<i64, u64>,
+    /// The current track was given to mpv, but hasn't started yet.
+    starting: bool,
+    /// The place in the queue that mpv goes on with by itself.
+    prepared: Option<u64>,
     state: State,
     failures: usize,
+    /// The HTTP header that mpv sends now.
+    header: Option<String>,
     /// The last duration that mpv reported. It only reports one that differs.
     duration: f64,
 }
 
 struct Shared {
     mpv: Mpv,
-    queue: Mutex<Queue>,
+    inner: Mutex<Inner>,
     resolve: Resolver,
 }
 
@@ -84,7 +96,7 @@ impl Player {
             ("audio-client-name", "MyTunes"),
         ];
         options.extend(extra);
-        let shared = Arc::new(Shared { mpv: Mpv::new(&options)?, queue: Default::default(), resolve });
+        let shared = Arc::new(Shared { mpv: Mpv::new(&options)?, inner: Default::default(), resolve });
         let events = shared.clone();
         let thread = std::thread::spawn(move || events.run(listener));
         Ok(Self { shared, thread: Some(thread) })
@@ -92,10 +104,84 @@ impl Player {
 
     /// Replaces the queue and plays the track at `index`.
     pub fn play(&self, tracks: Vec<String>, index: usize) -> Result<()> {
-        let mut q = self.shared.queue.lock().unwrap();
-        q.tracks = tracks;
+        if index >= tracks.len() {
+            bail!("there is no such track in the queue");
+        }
+        let mut q = self.shared.inner.lock().unwrap();
+        q.queue.replace(tracks, index);
         q.failures = 0;
-        self.shared.start(&mut q, index)
+        self.shared.start(&mut q)
+    }
+
+    /// Starts what comes next if nothing is playing. Returns whether it did.
+    pub fn play_queue(&self) -> Result<bool> {
+        let mut q = self.shared.inner.lock().unwrap();
+        if q.queue.current.is_some() || q.queue.next.is_empty() {
+            return Ok(false);
+        }
+        q.failures = 0;
+        q.queue.advance();
+        self.shared.start(&mut q).map(|_| true)
+    }
+
+    /// Plays a track that comes later. Those before it are dropped.
+    pub fn jump(&self, number: u64) -> Result<()> {
+        let mut q = self.shared.inner.lock().unwrap();
+        if !q.queue.jump(number) {
+            return Ok(());
+        }
+        q.failures = 0;
+        self.shared.start(&mut q)
+    }
+
+    /// Plays a track now and then goes on with the queue.
+    pub fn play_now(&self, track: String) -> Result<()> {
+        let mut q = self.shared.inner.lock().unwrap();
+        q.queue.add(vec![track], true);
+        q.queue.advance();
+        q.failures = 0;
+        self.shared.start(&mut q)
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut Queue)) {
+        let mut q = self.shared.inner.lock().unwrap();
+        change(&mut q.queue);
+        self.shared.prepare(&mut q, false);
+    }
+
+    /// Adds tracks to play next, or after those that were added earlier.
+    pub fn add(&self, tracks: Vec<String>, first: bool) {
+        self.edit(|q| q.add(tracks, first));
+    }
+
+    pub fn remove(&self, numbers: &HashSet<u64>) {
+        self.edit(|q| q.remove(numbers));
+    }
+
+    /// Moves tracks to before another one, or to the end.
+    pub fn shift(&self, numbers: &HashSet<u64>, before: Option<u64>) {
+        self.edit(|q| q.shift(numbers, before));
+    }
+
+    /// Empties the queue. The current track plays on.
+    pub fn clear_next(&self) {
+        self.edit(Queue::clear_next);
+    }
+
+    /// The version of the queue, and what comes next.
+    pub fn up_next(&self) -> (u64, Vec<Item>) {
+        let q = self.shared.inner.lock().unwrap();
+        (q.queue.version, q.queue.next.iter().cloned().collect())
+    }
+
+    /// What to give to [`Self::restore`] when the program starts again.
+    pub fn saved(&self) -> (Vec<String>, usize) {
+        self.shared.inner.lock().unwrap().queue.saved()
+    }
+
+    /// Sets what comes next, without playing it.
+    pub fn restore(&self, tracks: Vec<String>, added: usize) {
+        self.edit(|q| q.restore(tracks, added));
     }
 
     pub fn set_paused(&self, paused: bool) -> Result<()> {
@@ -103,27 +189,27 @@ impl Player {
     }
 
     pub fn next(&self) -> Result<()> {
-        let mut q = self.shared.queue.lock().unwrap();
+        let mut q = self.shared.inner.lock().unwrap();
         q.failures = 0;
-        match q.state.index + 1 {
-            _ if q.state.track.is_none() => Ok(()),
-            n if n < q.tracks.len() => self.shared.start(&mut q, n),
-            _ => self.shared.stop(&mut q),
+        if q.queue.current.is_none() {
+            return Ok(());
         }
+        q.queue.advance();
+        if q.queue.current.is_some() { self.shared.start(&mut q) } else { self.shared.stop(&mut q) }
     }
 
     pub fn previous(&self) -> Result<()> {
-        let mut q = self.shared.queue.lock().unwrap();
+        let mut q = self.shared.inner.lock().unwrap();
         q.failures = 0;
-        if q.state.track.is_none() {
+        if q.queue.current.is_none() {
             return Ok(());
         }
-        if q.state.position > RESTART_AFTER || q.state.index == 0 {
+        if q.state.position > RESTART_AFTER || q.queue.past.is_empty() {
             drop(q);
             return self.seek(0.0);
         }
-        let n = q.state.index - 1;
-        self.shared.start(&mut q, n)
+        q.queue.back();
+        self.shared.start(&mut q)
     }
 
     pub fn seek(&self, seconds: f64) -> Result<()> {
@@ -135,8 +221,9 @@ impl Player {
         self.shared.mpv.set("volume", &format!("{:.1}", percent.clamp(0.0, 100.0)))
     }
 
+    /// Stops. What comes next stays in the queue.
     pub fn stop(&self) -> Result<()> {
-        self.shared.stop(&mut self.shared.queue.lock().unwrap())
+        self.shared.stop(&mut self.shared.inner.lock().unwrap())
     }
 
     /// Such as "mpv v0.40.0".
@@ -145,7 +232,7 @@ impl Player {
     }
 
     pub fn state(&self) -> State {
-        self.shared.queue.lock().unwrap().state.clone()
+        self.shared.inner.lock().unwrap().state.clone()
     }
 }
 
@@ -167,76 +254,110 @@ fn gain_filter(db: f64) -> String {
 }
 
 impl Shared {
-    fn load(&self, q: &mut Queue, index: usize, how: &str) -> Result<()> {
-        let source = (self.resolve)(&q.tracks[index])?;
-        self.mpv.command(&["change-list", "http-header-fields", "clr", ""])?;
-        if let Some(h) = &source.header {
-            self.mpv.command(&["change-list", "http-header-fields", "append", h])?;
+    fn load(&self, q: &mut Inner, item: &Item, how: &str) -> Result<()> {
+        let source = (self.resolve)(&item.track)?;
+        // It applies to all tracks, so without need it isn't touched: another
+        // one may just be opening.
+        if q.header != source.header {
+            self.mpv.command(&["change-list", "http-header-fields", "clr", ""])?;
+            if let Some(h) = &source.header {
+                self.mpv.command(&["change-list", "http-header-fields", "append", h])?;
+            }
+            q.header = source.header;
         }
         let filter = gain_filter(source.gain_db);
         let options = format!("af=%{}%{filter}", filter.len());
         let entry = self.mpv.command(&["loadfile", &source.url, how, "-1", &options])?;
-        q.entries.insert(entry.context("mpv did not accept the track")?, index);
+        q.entries.insert(entry.context("mpv did not accept the track")?, item.number);
         Ok(())
     }
 
-    fn start(&self, q: &mut Queue, index: usize) -> Result<()> {
-        if index >= q.tracks.len() {
-            bail!("there is no such track in the queue");
-        }
+    /// Plays the current track of the queue.
+    fn start(&self, q: &mut Inner) -> Result<()> {
+        let item = q.queue.current.clone().context("there is nothing to play")?;
         q.entries.clear();
-        self.load(q, index, "replace")?;
-        self.mpv.set("pause", "no")
+        q.prepared = None;
+        q.state.position = 0.0;
+        let result = self.load(q, &item, "replace").and_then(|_| self.mpv.set("pause", "no"));
+        q.starting = result.is_ok();
+        if let Err(e) = &result {
+            // Keep it, for another try later.
+            q.queue.put_back();
+            q.state.error = Some(format!("{e:#}"));
+            self.stop(q)?;
+        }
+        result
     }
 
-    fn stop(&self, q: &mut Queue) -> Result<()> {
+    /// Lets mpv open the next track, so that it can go on without a gap. Only
+    /// needed if that is another one than before, unless `always`.
+    fn prepare(&self, q: &mut Inner, always: bool) {
+        let next = q.queue.next.front().cloned();
+        // Once a track starts, this is called again.
+        if q.queue.current.is_none() || q.starting || !always && q.prepared == next.as_ref().map(|i| i.number) {
+            return;
+        }
+        q.prepared = None;
+        // This leaves the current track alone. The entries stay known, because
+        // mpv may just have gone on to one of them.
+        let result = self.mpv.command(&["playlist-clear"]).and_then(|_| next.as_ref().map_or(Ok(()), |i| self.load(q, i, "append")));
+        match result {
+            Ok(()) => q.prepared = next.map(|i| i.number),
+            Err(e) => q.state.error = Some(format!("{e:#}")),
+        }
+    }
+
+    fn stop(&self, q: &mut Inner) -> Result<()> {
         q.entries.clear();
+        q.prepared = None;
+        q.starting = false;
+        let item = q.queue.current.take();
+        q.queue.past.extend(item);
         self.mpv.command(&["stop"])?;
         // mpv doesn't say that it is idle if it was just about to play again.
         self.mpv.command(&["script-message", "stopped"]).map(|_| ())
     }
 
-    /// Goes on after a track that failed before the next one was added, so that
-    /// mpv had nothing left to play. Returns whether it did.
-    fn resume(&self, q: &mut Queue) -> bool {
-        let next = q.state.index + 1;
-        if q.failures == 0 || q.entries.is_empty() || next >= q.tracks.len() {
+    /// Goes on if mpv has nothing left to play but the queue has: a track failed
+    /// before the next one was added, or one was added at the last moment.
+    /// Returns whether it did.
+    fn resume(&self, q: &mut Inner) -> bool {
+        if q.entries.is_empty() || q.queue.next.is_empty() {
             return false;
         }
-        match self.start(q, next) {
-            Ok(()) => true,
-            Err(e) => {
-                q.state.error = Some(format!("{e:#}"));
-                false
-            }
-        }
+        q.queue.advance();
+        self.start(q).is_ok()
     }
 
     fn run(&self, listener: Listener) {
         let mut told = Instant::now();
         loop {
             let event = self.mpv.wait(-1.0);
-            let mut q = self.queue.lock().unwrap();
+            let mut q = self.inner.lock().unwrap();
             let before = q.state.clone();
             match event {
                 Event::Shutdown => return,
                 Event::Start(entry) => {
                     // Entries of an earlier queue are no longer known.
-                    let Some(&index) = q.entries.get(&entry) else { continue };
+                    let Some(&number) = q.entries.get(&entry) else { continue };
+                    q.starting = false;
+                    if q.queue.current.as_ref().is_none_or(|i| i.number != number) && !q.queue.pull(number) {
+                        // It was removed just when it started.
+                        q.queue.advance();
+                        let _ = if q.queue.current.is_some() { self.start(&mut q) } else { self.stop(&mut q) };
+                        continue;
+                    }
                     q.state = State {
-                        track: Some(q.tracks[index].clone()),
-                        index,
-                        count: q.tracks.len(),
+                        track: q.queue.current.as_ref().map(|i| i.track.clone()),
+                        index: q.queue.past.len(),
+                        count: q.queue.past.len() + 1 + q.queue.next.len(),
                         paused: q.state.paused,
                         position: 0.0,
                         duration: q.duration,
                         error: q.state.error.take().filter(|_| q.failures > 0),
+                        queue: 0,
                     };
-                    if index + 1 < q.tracks.len()
-                        && let Err(e) = self.load(&mut q, index + 1, "append")
-                    {
-                        q.state.error = Some(format!("{e:#}"));
-                    }
+                    self.prepare(&mut q, true);
                 }
                 Event::End { reason: End::Failed(e), entry } if q.entries.contains_key(&entry) => {
                     q.failures += 1;
@@ -257,14 +378,19 @@ impl Shared {
                     q.state.duration = d;
                 }
                 Event::Pause(p) => q.state.paused = p,
+                // From before the track that is about to start.
+                Event::Idle if q.starting => continue,
                 Event::Idle if self.resume(&mut q) => {}
                 // Something else may have been started since the message was sent.
                 Event::Message if !q.entries.is_empty() => continue,
                 Event::Idle | Event::Message => {
+                    let item = q.queue.current.take();
+                    q.queue.past.extend(item);
                     q.state = State { paused: q.state.paused, error: q.state.error.take(), ..Default::default() };
                 }
                 _ => continue,
             }
+            q.state.queue = q.queue.version;
             let state = q.state.clone();
             drop(q);
             let only_position = State { position: before.position, ..state.clone() } == before;
@@ -396,6 +522,80 @@ mod tests {
         until(&rx, "stop", |s| s.track.is_none());
         p.play(vec![file], 0).unwrap();
         until(&rx, "playing again", |s| s.position > 0.0 && s.duration.round() == 20.0);
+        drop(p);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changes_what_comes_next_while_playing() {
+        let dir = folder("queue");
+        let files: Vec<String> = ["a", "b", "c", "x", "y"].iter().map(|n| dir.join(format!("{n}.wav")).to_string_lossy().into_owned()).collect();
+        for f in &files {
+            wav(Path::new(f), &vec![0; RATE * 3 / 2]);
+        }
+        let [a, b, c, x, y] = [0, 1, 2, 3, 4].map(|i| files[i].clone());
+        let playing = |rx: &Receiver<State>, f: &str| until(rx, f, |s| s.track.as_deref() == Some(f) && s.position > 0.0);
+        let (p, rx) = player(0.0, &[("ao", "null")]);
+        // Nothing plays until it is asked for.
+        p.restore(vec![a.clone(), b.clone(), c.clone()], 0);
+        assert_eq!(p.state().track, None);
+        assert!(p.play_queue().unwrap());
+        playing(&rx, &a);
+        assert!(!p.play_queue().unwrap());
+        // mpv has b ready by now, but x and y come first.
+        p.add(vec![x.clone()], true);
+        p.add(vec![y.clone()], false);
+        playing(&rx, &x);
+        let (_, next) = p.up_next();
+        assert_eq!(next.iter().map(|i| &i.track).collect::<Vec<_>>(), [&y, &b, &c]);
+        p.remove(&HashSet::from([next[0].number]));
+        p.shift(&HashSet::from([next[2].number]), Some(next[1].number));
+        playing(&rx, &c);
+        p.previous().unwrap();
+        playing(&rx, &x);
+        p.jump(p.up_next().1[1].number).unwrap();
+        playing(&rx, &b);
+        p.play_now(y.clone()).unwrap();
+        playing(&rx, &y);
+        p.add(vec![a.clone(), b], false);
+        p.clear_next();
+        let s = until(&rx, "the end", |s| s.track.is_none());
+        assert!(s.error.is_none() && p.up_next().1.is_empty());
+        // Stopping keeps what comes next.
+        p.play(vec![a, x], 0).unwrap();
+        until(&rx, "playing", |s| s.track.is_some());
+        p.stop().unwrap();
+        until(&rx, "stopped", |s| s.track.is_none());
+        assert_eq!(p.up_next().1.len(), 1);
+        drop(p);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The change comes just before, while or after mpv goes on by itself.
+    #[test]
+    fn survives_changes_between_two_tracks() {
+        let dir = folder("between");
+        let short = dir.join("short.wav").to_string_lossy().into_owned();
+        wav(Path::new(&short), &vec![0; RATE / 5]);
+        let (p, rx) = player(0.0, &[("ao", "null")]);
+        p.play(vec![short.clone(); 40], 0).unwrap();
+        let end = Instant::now() + Duration::from_secs(4);
+        for n in 0.. {
+            if Instant::now() > end {
+                break;
+            }
+            let (_, next) = p.up_next();
+            match n % 3 {
+                0 => p.add(vec![short.clone()], true),
+                1 => p.remove(&next.iter().take(1).map(|i| i.number).collect()),
+                _ => p.shift(&next.iter().take(1).map(|i| i.number).collect(), None),
+            }
+            std::thread::sleep(Duration::from_millis(17));
+            assert!(p.state().track.is_some() || n < 30, "it stopped after change {n}");
+        }
+        p.clear_next();
+        until(&rx, "the end", |s| s.track.is_none());
+        assert_eq!(p.state().error, None);
         drop(p);
         std::fs::remove_dir_all(&dir).unwrap();
     }

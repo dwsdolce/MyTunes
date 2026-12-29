@@ -1,5 +1,7 @@
 //! Queries for the column browser and the track list.
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params_from_iter};
 use serde::{Deserialize, Serialize};
@@ -288,6 +290,27 @@ impl Cache {
         Ok(q.query_row([track_id], |r| r.get(0)).optional()?.flatten())
     }
 
+    /// The ids of all tracks on the same album as this one, itself included.
+    pub fn same_album(&self, track_id: &str) -> Result<HashSet<String>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT o.id FROM track t JOIN track o ON o.id = t.id OR t.album <> '' AND o.album = t.album AND o.album_artist = t.album_artist
+             WHERE t.id = ?",
+        )?;
+        Ok(q.query_map([track_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Those of the given ids that are not in the library.
+    pub fn missing<'a>(&self, ids: impl Iterator<Item = &'a str>) -> Result<HashSet<String>> {
+        let mut q = self.db.prepare_cached("SELECT 1 FROM track WHERE id = ?")?;
+        let mut out = HashSet::new();
+        for id in ids {
+            if !q.exists([id])? {
+                out.insert(id.to_string());
+            }
+        }
+        Ok(out)
+    }
+
     /// All matching tracks at once.
     pub fn tracks(&self, filter: &Filter, sort: SortBy, descending: bool) -> Result<Vec<TrackRow>> {
         let found = self.matching(filter, sort, descending)?;
@@ -380,6 +403,8 @@ mod tests {
         assert_eq!(c.ids(&[-1, v.rows[0]], 0).unwrap().1, None);
         assert_eq!(c.track("4").unwrap().unwrap().name, "Air");
         assert!(c.track("x").unwrap().is_none());
+        assert_eq!(c.same_album("2").unwrap(), HashSet::from(["1".to_string(), "2".into()]));
+        assert_eq!(c.missing(["1", "x"].into_iter()).unwrap(), HashSet::from(["x".to_string()]));
     }
 
     #[test]

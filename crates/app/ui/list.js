@@ -4,10 +4,14 @@
 
 export const ROW = 21;
 const EXTRA = 8;
+const MAC = navigator.platform.startsWith("Mac");
 
 export class List {
-  constructor(element, { draw, select, type, open, beside }) {
-    Object.assign(this, { element, draw, select, type, open, beside });
+  /** Besides `draw` there are: `select(i, how)`; `selected(i)`; `type(text)`,
+   *  which finds a row; `open(i)`; `beside(groups)`; `menu(x, y)` for what is
+   *  selected; and `grab(i, event)`, which can take over a press on a row. */
+  constructor(element, { height = ROW, draw, select, selected, type, open, beside, menu, grab }) {
+    Object.assign(this, { element, height, draw, select, selected, type, open, beside, menu, grab });
     this.groups = [];
     this.starts = [];
     this.count = 0;
@@ -19,7 +23,8 @@ export class List {
     element.append(this.space, this.rows);
     element.addEventListener("scroll", () => this.schedule());
     new ResizeObserver(() => this.schedule()).observe(element);
-    element.addEventListener("mousedown", (e) => this.#mouse(e));
+    element.addEventListener("pointerdown", (e) => this.#mouse(e));
+    if (menu) element.addEventListener("contextmenu", (e) => this.#context(e));
     element.addEventListener("dblclick", (e) => {
       const g = this.#groupAt(e), i = g ? g.start : this.#indexAt(e);
       if (i !== undefined) this.open?.(i);
@@ -55,7 +60,7 @@ export class List {
       line += group.lines;
       return group;
     });
-    this.space.style.height = `${(this.groups.length ? line : this.count) * ROW}px`;
+    this.space.style.height = `${(this.groups.length ? line : this.count) * this.height}px`;
   }
 
   /** The last group whose `key` is not above `value`. */
@@ -72,12 +77,12 @@ export class List {
   /** How far down a row is, in pixels. */
   top(i) {
     const g = this.#group("start", i);
-    return (g ? g.line + i - g.start : i) * ROW;
+    return (g ? g.line + i - g.start : i) * this.height;
   }
 
   /** The row at a height, or, below the rows of a short group, its last one if `near`. */
   #rowAt(y, near) {
-    const line = Math.max(0, Math.floor(y / ROW)), g = this.#group("line", line);
+    const line = Math.max(0, Math.floor(y / this.height)), g = this.#group("line", line);
     const i = g ? g.start + line - g.line : line, end = g ? g.end : this.count;
     return i < end ? i : near ? end - 1 : undefined;
   }
@@ -118,14 +123,14 @@ export class List {
 
   #groupsInView() {
     const { scrollTop, clientHeight } = this.element;
-    const [first, last] = [scrollTop, scrollTop + clientHeight].map((y) => this.groups.indexOf(this.#group("line", Math.floor(y / ROW))));
+    const [first, last] = [scrollTop, scrollTop + clientHeight].map((y) => this.groups.indexOf(this.#group("line", Math.floor(y / this.height))));
     return this.groups.slice(first, last + 1);
   }
 
   reveal(i) {
     const { scrollTop, clientHeight } = this.element, top = this.top(i);
     if (top < scrollTop) this.element.scrollTop = top;
-    else if (top + ROW > scrollTop + clientHeight) this.element.scrollTop = top + ROW - clientHeight;
+    else if (top + this.height > scrollTop + clientHeight) this.element.scrollTop = top + this.height - clientHeight;
   }
 
   /** Moves to a row and selects it: alone, added to the selection, or as a range. */
@@ -150,7 +155,7 @@ export class List {
     const box = this.element.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
     if (!this.groups.length || x >= this.element.clientWidth || y >= this.element.clientHeight) return undefined;
     if (x + this.element.scrollLeft >= this.side) return undefined;
-    const line = Math.max(0, Math.floor((y + this.element.scrollTop) / ROW)), g = this.#group("line", line);
+    const line = Math.max(0, Math.floor((y + this.element.scrollTop) / this.height)), g = this.#group("line", line);
     return line < g.line + g.lines ? g : undefined;
   }
 
@@ -163,15 +168,28 @@ export class List {
     return this.#rowAt(y + this.element.scrollTop, false);
   }
 
+  /** Opens the menu for what is selected, after selecting what is under the mouse. */
+  #context(e) {
+    const g = this.#groupAt(e), i = g ? g.start : this.#indexAt(e);
+    if (i === undefined) return;
+    if (!this.selected(i)) {
+      if (g) this.goGroup(g);
+      else this.go(i);
+    } else if (!g) this.cursor = i;
+    this.menu(e.clientX, e.clientY);
+  }
+
   #mouse(e) {
+    // On a Mac this opens the menu.
+    if (MAC && e.ctrlKey) return;
     const g = this.#groupAt(e), i = this.#indexAt(e);
     if (g) {
       if (!e.button) this.goGroup(g);
-    } else if (!e.button && i !== undefined) this.go(i, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey });
+    } else if (!e.button && i !== undefined && (e.ctrlKey || e.metaKey || e.shiftKey || !this.grab?.(i, e))) this.go(i, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey });
   }
 
   #key(e) {
-    const page = Math.max(1, Math.floor(this.element.clientHeight / ROW) - 1);
+    const page = Math.max(1, Math.floor(this.element.clientHeight / this.height) - 1);
     const to = {
       ArrowUp: this.cursor - 1, ArrowDown: this.cursor + 1, PageUp: this.cursor - page, PageDown: this.cursor + page,
       Home: 0, End: this.count - 1,
@@ -179,7 +197,13 @@ export class List {
     if (to !== undefined) {
       e.preventDefault();
       this.go(to, { range: e.shiftKey });
-    } else if (e.key === "Enter") {
+    } else if (this.menu && this.count && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) {
+      e.preventDefault();
+      if (!this.selected(this.cursor)) this.go(this.cursor);
+      this.reveal(this.cursor);
+      const box = this.element.getBoundingClientRect();
+      this.menu(box.left + 60, box.top + this.top(this.cursor) + this.height - this.element.scrollTop);
+    } else if (e.key === "Enter" && this.count) {
       this.open?.(this.cursor);
     } else if (this.type && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key !== " " || this.typed)) {
       e.preventDefault();
