@@ -53,6 +53,8 @@ struct Queue {
     entries: HashMap<i64, usize>,
     state: State,
     failures: usize,
+    /// The last duration that mpv reported. It only reports one that differs.
+    duration: f64,
 }
 
 struct Shared {
@@ -106,7 +108,7 @@ impl Player {
         match q.state.index + 1 {
             _ if q.state.track.is_none() => Ok(()),
             n if n < q.tracks.len() => self.shared.start(&mut q, n),
-            _ => self.shared.mpv.command(&["stop"]).map(|_| ()),
+            _ => self.shared.stop(&mut q),
         }
     }
 
@@ -134,7 +136,7 @@ impl Player {
     }
 
     pub fn stop(&self) -> Result<()> {
-        self.shared.mpv.command(&["stop"]).map(|_| ())
+        self.shared.stop(&mut self.shared.queue.lock().unwrap())
     }
 
     pub fn state(&self) -> State {
@@ -182,6 +184,29 @@ impl Shared {
         self.mpv.set("pause", "no")
     }
 
+    fn stop(&self, q: &mut Queue) -> Result<()> {
+        q.entries.clear();
+        self.mpv.command(&["stop"])?;
+        // mpv doesn't say that it is idle if it was just about to play again.
+        self.mpv.command(&["script-message", "stopped"]).map(|_| ())
+    }
+
+    /// Goes on after a track that failed before the next one was added, so that
+    /// mpv had nothing left to play. Returns whether it did.
+    fn resume(&self, q: &mut Queue) -> bool {
+        let next = q.state.index + 1;
+        if q.failures == 0 || q.entries.is_empty() || next >= q.tracks.len() {
+            return false;
+        }
+        match self.start(q, next) {
+            Ok(()) => true,
+            Err(e) => {
+                q.state.error = Some(format!("{e:#}"));
+                false
+            }
+        }
+    }
+
     fn run(&self, listener: Listener) {
         let mut told = Instant::now();
         loop {
@@ -199,8 +224,7 @@ impl Shared {
                         count: q.tracks.len(),
                         paused: q.state.paused,
                         position: 0.0,
-                        // mpv only reports a duration that differs from the last one.
-                        duration: q.state.duration,
+                        duration: q.duration,
                         error: q.state.error.take().filter(|_| q.failures > 0),
                     };
                     if index + 1 < q.tracks.len()
@@ -213,20 +237,25 @@ impl Shared {
                     q.failures += 1;
                     q.state.error = Some(format!("Can’t play this track: {e}"));
                     if q.failures >= MAX_FAILURES {
-                        q.entries.clear();
-                        let _ = self.mpv.command(&["stop"]);
+                        let _ = self.stop(&mut q);
                     }
                 }
-                Event::Position(p) => {
+                Event::Position(p) if q.state.track.is_some() => {
                     q.state.position = p;
                     if p > 0.0 && q.failures > 0 {
                         q.failures = 0;
                         q.state.error = None;
                     }
                 }
-                Event::Duration(d) => q.state.duration = d,
+                Event::Duration(d) => {
+                    q.duration = d;
+                    q.state.duration = d;
+                }
                 Event::Pause(p) => q.state.paused = p,
-                Event::Idle => {
+                Event::Idle if self.resume(&mut q) => {}
+                // Something else may have been started since the message was sent.
+                Event::Message if !q.entries.is_empty() => continue,
+                Event::Idle | Event::Message => {
                     q.state = State { paused: q.state.paused, error: q.state.error.take(), ..Default::default() };
                 }
                 _ => continue,
@@ -362,6 +391,34 @@ mod tests {
         until(&rx, "stop", |s| s.track.is_none());
         p.play(vec![file], 0).unwrap();
         until(&rx, "playing again", |s| s.position > 0.0 && s.duration.round() == 20.0);
+        drop(p);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// mpv has nothing left to play if a track fails before the next one is added.
+    #[test]
+    fn skips_a_track_that_fails_before_the_next_is_added() {
+        let dir = folder("fast-failure");
+        let good = dir.join("good.wav").to_string_lossy().into_owned();
+        wav(Path::new(&good), &vec![0; RATE * 5]);
+        let bad = dir.join("missing.wav").to_string_lossy().into_owned();
+        let (tx, rx) = channel();
+        let slow = good.clone();
+        let resolve = Box::new(move |t: &str| {
+            if t == slow {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Ok(Source { url: t.into(), header: None, gain_db: 0.0 })
+        });
+        let p = Player::new(resolve, Box::new(move |s| drop(tx.send(s.clone()))), &[("ao", "null")]).unwrap();
+        p.play(vec![bad.clone(), good.clone()], 0).unwrap();
+        until(&rx, "the good track", |s| s.index == 1 && s.position > 0.0 && s.error.is_none());
+        // Stopping still stops, also after a failure.
+        p.play(vec![bad, good], 0).unwrap();
+        until(&rx, "an error", |s| s.error.is_some());
+        p.stop().unwrap();
+        std::thread::sleep(Duration::from_millis(1000));
+        assert_eq!(p.state().track, None);
         drop(p);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -97,6 +97,8 @@ pub enum Event {
     Pause(bool),
     /// Nothing left to play.
     Idle,
+    /// The answer to a `script-message` command.
+    Message,
     Shutdown,
     Other,
 }
@@ -293,6 +295,7 @@ impl Mpv {
                     Event::End { reason, entry: end.entry }
                 }
                 11 => Event::Idle,
+                16 => Event::Message,
                 22 => {
                     let p = &*(e.data as *const RawProperty);
                     match (CStr::from_ptr(p.name).to_bytes(), p.format) {
