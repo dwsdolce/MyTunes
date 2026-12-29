@@ -1,4 +1,5 @@
 import { List, ROW } from "./list.js";
+import { Albums } from "./albums.js";
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -33,7 +34,7 @@ const defaults = {
   panes: ["genre", "composer", "artist", "album"],
   columns: ["name", "time", "artist", "composer", "album", "genre", "year"],
   layout: 2, widths: {}, sort: "artist", descending: false, height: 0.38, dates: true, volume: 100, levelling: "album",
-  artwork: true, art: 160,
+  artwork: true, art: 160, show: "songs", sidebar: true, side: 180, albumSort: "album",
 };
 const stored = (() => {
   try { return JSON.parse(localStorage.getItem("view")) ?? {}; } catch { return {}; }
@@ -46,6 +47,18 @@ if (!view.panes.length) view.panes = defaults.panes;
 view.columns = view.columns.filter((c) => COLUMNS[c]);
 if (!view.columns.length) view.columns = defaults.columns;
 if (!COLUMNS[view.sort]) view.sort = defaults.sort;
+// What the sidebar offers. `names` is the field listed beside the albums.
+const SHOWS = {
+  artists: { label: "Artists", names: "album_artist", sort: "album_artist" },
+  albums: { label: "Albums" },
+  songs: { label: "Songs" },
+  genres: { label: "Genres", names: "genre", sort: "album" },
+};
+if (!SHOWS[view.show]) view.show = defaults.show;
+const ALBUM_SORTS = { album: "Album name", album_artist: "Album artist" };
+if (!ALBUM_SORTS[view.albumSort]) view.albumSort = defaults.albumSort;
+/** What the current view is sorted by. */
+const sortedBy = () => (view.show === "albums" ? view.albumSort : SHOWS[view.show].sort ?? view.sort);
 const save = () => localStorage.setItem("view", JSON.stringify(view));
 
 /** Leaves out dates such as "(1685-1750)" if the user has hidden them. */
@@ -55,7 +68,8 @@ function dates(s) {
 
 // ---- column browser
 
-function makePane(field) {
+/** A list of the values of a field. If `fixed`, it always shows that field. */
+function makePane(field, fixed = false) {
   const root = document.createElement("div");
   root.className = "pane";
   const choose = document.createElement("select");
@@ -66,7 +80,8 @@ function makePane(field) {
   element.tabIndex = 0;
   element.setAttribute("role", "listbox");
   element.ariaMultiSelectable = true;
-  root.append(choose, element);
+  if (!fixed) root.append(choose);
+  root.append(element);
 
   const pane = { root, field, values: [], selected: new Set() };
   pane.show = (f) => {
@@ -108,6 +123,10 @@ function makePane(field) {
 
 let panes = view.panes.map(makePane);
 $("browser").append(...panes.map((p) => p.root));
+const names = Object.fromEntries(Object.entries(SHOWS).filter(([, s]) => s.names).map(([v, s]) => [v, makePane(s.names, true)]));
+const songs = () => view.show === "songs";
+/** The lists that narrow down what is shown now. */
+const narrowing = () => (songs() ? panes : names[view.show] ? [names[view.show]] : []);
 
 function panesChanged() {
   view.panes = panes.map((p) => p.field);
@@ -153,13 +172,17 @@ function track(i) {
       .then((rows) => {
         if (rows && mine === blocks) {
           mine.set(n, rows);
-          tracks.schedule();
+          if (songs()) tracks.schedule();
+          else albumList.schedule();
         }
       })
       .catch((e) => { mine.delete(n); fail(e); });
   }
   return blocks.get(n)?.[i % BLOCK];
 }
+
+/** Plays from a row, going on to the end of the list or of a part of it. */
+const play = (index, start = 0, count = total) => invoke("play", { version, index, start, count }).catch(playFailed);
 
 const width = (c) => view.widths[c] ?? COLUMNS[c].width;
 
@@ -186,7 +209,7 @@ const tracks = new List($("track-list"), {
       for (let n = Math.min(i, from); n <= Math.max(i, from); n++) picked.add(n);
     }
   },
-  open: (i) => invoke("play", { version, index: i }).catch(playFailed),
+  open: (i) => play(i),
   beside: drawCovers,
 });
 $("track-list").append(coverLayer);
@@ -373,39 +396,101 @@ function drag(element, e, move, done) {
 
 // ---- asking the backend
 
+// ---- albums, artists and genres
+
+const albumList = new Albums($("album-list"), {
+  track, play, time,
+  cover(t, size) {
+    const p = picture(t, size);
+    askSoon([p]);
+    return p && !p.failed ? p.image : noCover();
+  },
+  isPlaying: (t) => t.id === playing.track,
+});
+const scrolled = {}; // how far each view was scrolled
+
+/** Switches to another view. */
+function show(name) {
+  if (name === view.show) return focusView();
+  scrolled[view.show] = (songs() ? $("track-list") : $("album-list")).scrollTop;
+  view.show = name;
+  save();
+  arrange();
+  refresh({ scroll: scrolled[name] ?? 0 }).then(focusView);
+}
+
+/** Sorts the Albums view. */
+function sortAlbums(by) {
+  if (by === view.albumSort) return;
+  view.albumSort = by;
+  save();
+  arrange();
+  refresh({ top: true }).then(focusView);
+}
+
+const focusView = () => (songs() ? $("track-list") : $("album-list")).focus();
+
+/** Puts the parts of the current view in the window, still empty. */
+function arrange() {
+  $("library").hidden = !songs();
+  $("album-view").hidden = songs();
+  blocks = new Map();
+  total = 0;
+  picked = new Set();
+  albums = [];
+  Object.assign(tracks, grouping());
+  tracks.setCount(0);
+  albumList.clear(view.show === "albums", sortedBy());
+  $("names").hidden = !names[view.show];
+  $("names").replaceChildren(...(names[view.show] ? [names[view.show].root] : []));
+  names[view.show]?.list.render();
+  $(songs() ? "tracks" : "albums-box").append($("empty"));
+  for (const b of $("sidebar").querySelectorAll("button")) b.ariaCurrent = b.dataset.view === view.show ? "page" : null;
+}
+
 let latest = 0;
 let status = { phase: "connecting" };
 
 /** Asks for the panes and tracks again. Only the newest answer is used. */
-async function refresh({ top = false } = {}) {
-  const mine = ++latest;
+async function refresh({ top = false, scroll } = {}) {
+  const mine = ++latest, shown = narrowing();
   const query = {
-    panes: panes.map((p) => [p.field, [...p.selected]]),
-    search: $("search").value, sort: view.sort, descending: view.descending,
+    panes: shown.map((p) => [p.field, [...p.selected]]), search: $("search").value,
+    sort: sortedBy(), descending: songs() && view.descending,
   };
-  let r;
-  try { r = await invoke("browse", { query }); } catch (e) { return fail(e); }
-  if (mine !== latest) return;
+  let r, first;
+  try {
+    r = await invoke("browse", { query });
+    if (!songs() && mine === latest) first = await invoke("rows_at", { version: r.version, at: r.albums });
+  } catch (e) { return fail(e); }
+  if (mine !== latest || first === null) return;
   r.panes.forEach((values, n) => {
-    panes[n].values = values;
-    panes[n].selected = new Set(r.selected[n]);
-    panes[n].list.setCount(values.length + 1);
+    shown[n].values = values;
+    shown[n].selected = new Set(r.selected[n]);
+    shown[n].list.setCount(values.length + 1);
   });
   version = r.version;
   total = r.tracks;
   blocks = new Map();
   picked = new Set();
-  albums = r.albums;
-  Object.assign(tracks, grouping());
-  tracks.setCount(r.tracks, { top });
+  if (songs()) {
+    albums = r.albums;
+    Object.assign(tracks, grouping());
+    tracks.setCount(r.tracks, { top });
+    if (scroll !== undefined) $("track-list").scrollTop = scroll;
+  } else {
+    albumList.set(r.albums, first, r.tracks, top || scroll !== undefined);
+    if (scroll) $("album-list").scrollTop = scroll;
+  }
   const days = r.duration_ms / 86400000, hours = r.duration_ms / 3600000;
   const length = days >= 1 ? `${days.toFixed(1)} days` : hours >= 1 ? `${hours.toFixed(1)} hours` : `${Math.round(hours * 60)} ${Math.round(hours * 60) === 1 ? "minute" : "minutes"}`;
-  $("summary").textContent = r.tracks ? `${r.tracks.toLocaleString()} ${r.tracks === 1 ? "track" : "tracks"}, ${length}` : "";
+  const many = songs() ? "" : `${r.albums.length.toLocaleString()} ${r.albums.length === 1 ? "album" : "albums"}, `;
+  $("summary").textContent = r.tracks ? `${many}${r.tracks.toLocaleString()} ${r.tracks === 1 ? "track" : "tracks"}, ${length}` : "";
   drawEmpty();
 }
 
 function drawEmpty() {
-  const filtered = $("search").value || panes.some((p) => p.selected.size);
+  const filtered = $("search").value || narrowing().some((p) => p.selected.size);
   $("empty").hidden = total > 0;
   // Until the first load is done there is nothing to use, so show it clearly.
   const loading = !total && !filtered && !["signed_out", "failed", "up_to_date"].includes(status.phase);
@@ -479,6 +564,7 @@ function showPlaying(p) {
   showTimes(seeking ? Number($("seek").value) : p.position);
   if (changed) {
     tracks.render();
+    albumList.schedule();
     showCover(t);
   }
 }
@@ -511,26 +597,42 @@ function showCover(t) {
 // pictures avoids asking for them again when scrolling back.
 const COVERS = 300;
 const pictures = new Map();
+const waiting = new Set();
 let asking;
 
-function drawCovers(groups) {
-  const size = view.art - 12, pixels = Math.ceil((size * devicePixelRatio) / 100) * 100;
-  const wanted = groups.map((g) => {
-    const t = track(g.start), key = t?.album ? `${t.id}/${pixels}?${t.etag ?? ""}` : null;
-    let p = pictures.get(key);
-    if (key && !p) {
-      p = { address: `${convertFileSrc("", "art")}${key}`, image: document.createElement("img") };
-      p.image.alt = "";
-      p.image.draggable = false;
-      p.image.onerror = () => { p.failed = true; p.image.replaceWith(noCover()); };
-    }
-    if (p) {
-      pictures.delete(key);
-      pictures.set(key, p);
-    }
-    return { g, t, p };
-  });
+/** The cover of a track's album, if it has one, to be shown `size` pixels large. */
+function picture(t, size) {
+  if (!t?.album) return undefined;
+  const pixels = Math.ceil((size * devicePixelRatio) / 100) * 100, key = `${t.id}/${pixels}?${t.etag ?? ""}`;
+  let p = pictures.get(key);
+  if (!p) {
+    p = { address: `${convertFileSrc("", "art")}${key}`, image: document.createElement("img") };
+    p.image.alt = "";
+    p.image.draggable = false;
+    p.image.onerror = () => { p.failed = true; p.image.replaceWith(noCover()); };
+  }
+  pictures.delete(key);
+  pictures.set(key, p);
   while (pictures.size > COVERS) pictures.delete(pictures.keys().next().value);
+  return p;
+}
+
+/** Asks for the pictures that are still in the window in a moment, so not for
+ *  those that only fly past while scrolling. */
+function askSoon(list) {
+  for (const p of list) if (p && !p.failed && !p.image.src) waiting.add(p);
+  clearTimeout(asking);
+  asking = setTimeout(() => {
+    for (const p of waiting) if (p.image.isConnected) p.image.src = p.address;
+    waiting.clear();
+  }, 80);
+}
+
+function drawCovers(groups) {
+  const wanted = groups.map((g) => {
+    const t = track(g.start);
+    return { g, t, p: picture(t, view.art - 12) };
+  });
   coverLayer.replaceChildren(...wanted.map(({ g, t, p }) => {
     const album = document.createElement("div"), box = document.createElement("div");
     album.className = "album";
@@ -542,11 +644,7 @@ function drawCovers(groups) {
     album.append(box);
     return album;
   }));
-  // Covers that only fly past while scrolling aren't asked for.
-  clearTimeout(asking);
-  asking = setTimeout(() => wanted.forEach(({ p }) => {
-    if (p && !p.failed && !p.image.src) p.image.src = p.address;
-  }), 80);
+  askSoon(wanted.map(({ p }) => p));
 }
 
 function noCover() {
@@ -560,6 +658,7 @@ function noCover() {
 function retryCovers() {
   for (const [key, p] of pictures) if (p.failed) pictures.delete(key);
   tracks.schedule();
+  albumList.schedule();
 }
 
 function hideCover() {
@@ -590,6 +689,7 @@ function showTimes(position) {
 /** Pauses or resumes, or starts the selected track if nothing is playing. */
 function playPause() {
   if (playing.track) control(playing.paused ? "resume" : "pause");
+  else if (!songs()) albumList.playSelected();
   else if (total) tracks.open(picked.size ? Math.min(...picked) : 0);
 }
 $("play").addEventListener("click", playPause);
@@ -667,6 +767,11 @@ $("view-button").addEventListener("click", () => {
     ? { label: "Sign in…", run: openSignIn }
     : { label: "Sign out", run: () => { if (confirm("Sign out and remove the local copy of your library?")) invoke("sign_out").catch(fail); } };
   openMenu([
+    ...Object.entries(SHOWS).map(([v, s]) => ({ label: s.label, checked: view.show === v, run: () => show(v) })),
+    ...(view.show !== "albums" ? [] : [null, { heading: "Sort albums by" }, ...Object.entries(ALBUM_SORTS).map(([by, text]) => ({
+      label: text, checked: view.albumSort === by, run: () => sortAlbums(by),
+    }))]),
+    null, { label: "Sidebar", checked: view.sidebar, run() { view.sidebar = !view.sidebar; save(); sizeSidebar(); } },
     { label: "Composer dates", checked: view.dates, run() { view.dates = !view.dates; save(); panes.forEach((p) => p.list.render()); tracks.render(); } },
     { label: "Album artwork", checked: view.artwork, run: toggleArtwork },
     null, { heading: "Volume levelling (from the next track)" },
@@ -688,9 +793,26 @@ $("search").addEventListener("input", () => {
   clearTimeout(searching);
   searching = setTimeout(() => refresh({ top: true }), 120);
 });
-$("search").addEventListener("keydown", (e) => { if (e.key === "ArrowDown") $("track-list").focus(); });
+$("search").addEventListener("keydown", (e) => { if (e.key === "ArrowDown") focusView(); });
 addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "f") { e.preventDefault(); $("search").select(); }
+});
+
+function sizeSidebar(width = view.side) {
+  view.side = Math.round(Math.max(110, Math.min(400, width)));
+  $("sidebar").style.width = `${view.side}px`;
+  $("sidebar").hidden = $("side-grip").hidden = !view.sidebar;
+}
+sizeSidebar();
+$("side-grip").addEventListener("pointerdown", (e) => drag($("side-grip"), e, (m) => sizeSidebar(m.clientX)));
+$("side-grip").addEventListener("keydown", (e) => {
+  const step = { ArrowLeft: -10, ArrowRight: 10 }[e.key];
+  if (step) { e.preventDefault(); sizeSidebar(view.side + step); save(); }
+});
+$("sidebar").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) show(b.dataset.view); });
+$("sidebar").addEventListener("keydown", (e) => {
+  const step = { ArrowUp: -1, ArrowDown: 1 }[e.key], all = [...$("sidebar").querySelectorAll("button")];
+  if (step) { e.preventDefault(); all[all.indexOf(document.activeElement) + step]?.focus(); }
 });
 
 const setHeight = (h) => {
@@ -735,6 +857,7 @@ form.addEventListener("submit", async (e) => {
 // ---- start
 
 drawColumns();
+arrange();
 await listen("status", (e) => {
   const first = e.payload.phase === "signed_out" && status.phase !== "signed_out" && !total && !e.payload.message;
   showStatus(e.payload);

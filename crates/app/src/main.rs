@@ -87,6 +87,19 @@ fn rows(app: State<App>, version: u64, start: usize, count: usize) -> Reply<Opti
     app.cache.lock().unwrap().rows(&ids).map(Some).map_err(text)
 }
 
+/// Single rows of the current track list, or nothing if the list has changed since.
+#[tauri::command(async)]
+fn rows_at(app: State<App>, version: u64, at: Vec<usize>) -> Reply<Option<Vec<Option<TrackRow>>>> {
+    let ids = {
+        let list = app.list.lock().unwrap();
+        if list.0 != version {
+            return Ok(None);
+        }
+        at.iter().map(|i| list.1.get(*i).copied()).collect::<Option<Vec<_>>>().ok_or("no such row")?
+    };
+    app.cache.lock().unwrap().rows(&ids).map(Some).map_err(text)
+}
+
 #[derive(Serialize)]
 struct Start {
     status: Status,
@@ -126,17 +139,18 @@ fn with_playback<T>(app: &App, f: impl FnOnce(&Playback) -> anyhow::Result<T>) -
     f(app.playback.lock().unwrap().as_ref().map_err(|e| e.clone())?).map_err(text)
 }
 
-/// Plays the current track list from the given position.
+/// Plays from the given position in the current track list. The queue is the part of
+/// the list with `count` tracks from `start` on.
 #[tauri::command(async)]
-fn play(app: State<App>, version: u64, index: usize) -> Reply<()> {
+fn play(app: State<App>, version: u64, index: usize, start: usize, count: usize) -> Reply<()> {
     let rows = {
         let list = app.list.lock().unwrap();
         if list.0 != version {
             return Ok(());
         }
-        list.1.clone()
+        list.1.iter().skip(start).take(count).copied().collect::<Vec<_>>()
     };
-    let (ids, at) = app.cache.lock().unwrap().ids(&rows, index).map_err(text)?;
+    let (ids, at) = app.cache.lock().unwrap().ids(&rows, index.checked_sub(start).ok_or("no such row")?).map_err(text)?;
     let at = at.ok_or("this track is no longer in the library")?;
     with_playback(&app, |p| p.player().play(ids, at))
 }
@@ -198,7 +212,7 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("art", |ctx, request, responder| {
             artwork::answer(ctx.app_handle().clone(), request.uri().path().to_string(), responder);
         })
-        .invoke_handler(tauri::generate_handler![start, browse, rows, sign_in, sign_out, play, control])
+        .invoke_handler(tauri::generate_handler![start, browse, rows, rows_at, sign_in, sign_out, play, control])
         .build(tauri::generate_context!())
         .expect("cannot start MyTunes")
         .run(|handle, event| {
