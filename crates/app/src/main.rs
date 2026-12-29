@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod artwork;
 mod playback;
 mod settings;
@@ -202,6 +203,12 @@ fn main() {
             let (db, settings_file) = (dir.join("library.db"), dir.join("settings.json"));
             let writer = Cache::open(&db)?;
             let cache = Mutex::new(Cache::open(&db)?);
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_title(&about::title())?;
+            }
+            if cfg!(target_os = "macos") {
+                about::update_mac_menu(app.handle())?;
+            }
             let connection = playback::Connection::default();
             let playback = Playback::new(app.handle().clone(), Cache::open(&db)?, connection.clone());
             let playback = Mutex::new(playback.map_err(|e| format!("Playback isn’t available: {e:#}")));
@@ -219,7 +226,7 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("art", |ctx, request, responder| {
             artwork::answer(ctx.app_handle().clone(), request.uri().path().to_string(), responder);
         })
-        .invoke_handler(tauri::generate_handler![start, browse, playlists, rows, rows_at, sign_in, sign_out, play, control])
+        .invoke_handler(tauri::generate_handler![about::about, about::open_project, start, browse, playlists, rows, rows_at, sign_in, sign_out, play, control])
         .build(tauri::generate_context!())
         .expect("cannot start MyTunes")
         .run(|handle, event| {

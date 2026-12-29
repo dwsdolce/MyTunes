@@ -19,7 +19,8 @@ Run `setup` once. It says what is missing, and downloads what it can.
 Installers go in the `installer` folder. You need [Rust](https://rustup.rs) and,
 for the Windows installer, [Inno Setup 6](https://jrsoftware.org/isdl.php).
 
-The version is the one in `Cargo.toml` followed by the number of commits.
+The version is the one in `Cargo.toml` followed by the number of commits, such as
+`0.1.0.37`. The title bar and View > About MyTunes show it as `0.1.0 (37)`.
 
 `build_mac` signs and notarises if `~/.config/macsign.env` sets
 `CODESIGN_IDENTITY` and `NOTARY_PROFILE`. Without them the image works on the Mac

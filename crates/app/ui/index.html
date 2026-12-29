@@ -56,6 +56,16 @@
 <footer id="statusbar"><span id="summary" role="status"></span><progress id="sync-progress" aria-labelledby="sync" hidden></progress><span id="sync" role="status"></span><button id="sign-in-again" hidden>Sign in…</button></footer>
 <div id="menu" role="menu" hidden></div>
 <dialog id="artwork" aria-label="Cover"><button aria-label="Close"><img alt="" draggable="false"></button></dialog>
+<dialog id="about" aria-labelledby="about-title">
+  <form method="dialog">
+    <h1 id="about-title">MyTunes</h1>
+    <p>A music player for your own Jellyfin server.</p>
+    <p class="versions"><span id="about-version"></span><br><span id="about-mpv"></span></p>
+    <p><a id="about-project" href="#"></a></p>
+    <p>Copyright © 2026 David Smith<br>Licensed under the GNU General Public License, version 3 or later. It comes without any warranty.</p>
+    <div class="buttons"><button class="primary">Close</button></div>
+  </form>
+</dialog>
 <dialog id="sign-in">
   <form>
     <h1>Connect to Jellyfin</h1>

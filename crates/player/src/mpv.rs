@@ -81,6 +81,8 @@ struct Functions {
     terminate_destroy: unsafe extern "C" fn(Handle),
     set_option_string: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
     set_property_string: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
+    get_property_string: unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
     command_ret: unsafe extern "C" fn(Handle, *const *const c_char, *mut Node) -> c_int,
     free_node_contents: unsafe extern "C" fn(*mut Node),
     observe_property: unsafe extern "C" fn(Handle, u64, *const c_char, c_int) -> c_int,
@@ -201,6 +203,8 @@ impl Mpv {
                 terminate_destroy: get!("terminate_destroy"),
                 set_option_string: get!("set_option_string"),
                 set_property_string: get!("set_property_string"),
+                get_property_string: get!("get_property_string"),
+                free: get!("free"),
                 command_ret: get!("command_ret"),
                 free_node_contents: get!("free_node_contents"),
                 observe_property: get!("observe_property"),
@@ -249,6 +253,21 @@ impl Mpv {
     pub fn set(&self, name: &str, value: &str) -> Result<()> {
         let (n, v) = (c(name)?, c(value)?);
         self.check(unsafe { (self.f.set_property_string)(self.handle, n.as_ptr(), v.as_ptr()) }, name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<String> {
+        let n = c(name).ok()?;
+        // SAFETY: a live handle and a terminated string; the result is null or
+        // a string that is ours to free.
+        unsafe {
+            let p = (self.f.get_property_string)(self.handle, n.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let value = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (self.f.free)(p.cast());
+            Some(value)
+        }
     }
 
     /// Runs a command. Returns the id of the playlist entry it added, if any.

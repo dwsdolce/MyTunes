@@ -831,8 +831,22 @@ $("view-button").addEventListener("click", () => {
       label: many, checked: panes.some((p) => p.field === f), run: () => togglePane(f),
     })),
     null, { heading: "Track list columns" }, ...columnItems(), null, account,
+    null, { label: "About MyTunes", run: showAbout },
   ], box.right - 190, box.bottom + 4);
 });
+
+async function showAbout() {
+  try {
+    const { version, mpv, project } = await invoke("about");
+    $("about-version").textContent = `Version ${version}`;
+    $("about-mpv").textContent = mpv ?? "";
+    $("about-project").textContent = project;
+    if (!$("about").open) $("about").showModal();
+  } catch (e) {
+    fail(e);
+  }
+}
+$("about-project").addEventListener("click", (e) => { e.preventDefault(); invoke("open_project").catch(fail); });
 
 // ---- search, splitter, sign-in
 

@@ -139,6 +139,11 @@ impl Player {
         self.shared.stop(&mut self.shared.queue.lock().unwrap())
     }
 
+    /// Such as "mpv v0.40.0".
+    pub fn mpv_version(&self) -> Option<String> {
+        self.shared.mpv.get("mpv-version")
+    }
+
     pub fn state(&self) -> State {
         self.shared.queue.lock().unwrap().state.clone()
     }

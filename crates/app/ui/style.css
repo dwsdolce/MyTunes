@@ -172,4 +172,7 @@ dialog label { display: block; margin-bottom: 11px; }
 dialog small { color: var(--dim); }
 dialog input { display: block; width: 100%; margin-top: 3px; }
 dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+dialog p { margin: 0 0 12px; }
+#about .versions { user-select: text; overflow-wrap: anywhere; }
+#about a { color: light-dark(#1f5fc9, #8ab4ff); }
 #sign-in-error { min-height: 1.3em; margin: 0 0 10px; color: var(--error); user-select: text; }
